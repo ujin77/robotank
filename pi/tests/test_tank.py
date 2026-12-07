@@ -2,7 +2,17 @@ from collections import deque
 
 import pytest
 
-from robot_pi.tank import Battery, Config, Status, Tank, TankError, TankTimeout
+from robot_pi.tank import (
+    Battery,
+    BatteryLimits,
+    BatteryState,
+    Compensation,
+    Config,
+    Status,
+    Tank,
+    TankError,
+    TankTimeout,
+)
 
 
 class FakeTransport:
@@ -91,3 +101,42 @@ def test_too_long_command_rejected():
     with pytest.raises(ValueError):
         tank.command("X" * 40)
     assert t.sent == []
+
+
+def test_status_and_battery_with_state():
+    tank, _ = make({"Q": ["ST 0 0 0 0 0 2"], "B": ["BAT 11150 10980 2"]})
+    st = tank.status()
+    assert st.battery is BatteryState.CRIT
+    assert tank.battery() == Battery(11150, 10980, BatteryState.CRIT)
+
+
+def test_old_firmware_replies_still_parse():
+    tank, _ = make({"Q": ["ST 1 2 3 4 0"], "B": ["BAT 13284 13301"]})
+    assert tank.status().battery is None
+    assert tank.battery().state is None
+
+
+def test_lowbat_error_and_event():
+    tank, _ = make({"M 300 300": ["EV BAT CRIT 11180", "ERR LOWBAT"]})
+    with pytest.raises(TankError) as e:
+        tank.move(300, 300)
+    assert e.value.code == "LOWBAT"
+    assert list(tank.events) == ["EV BAT CRIT 11180"]
+
+
+def test_battery_limits_and_compensation():
+    tank, t = make(
+        {
+            "B LIM": ["BLIM 12000 11200"],
+            "B LIM 12200 11000": ["OK"],
+            "B CLR": ["OK"],
+            "B CMP": ["BCMP 13400 1031"],
+            "B CMP 0": ["OK"],
+        }
+    )
+    assert tank.battery_limits() == BatteryLimits(12000, 11200)
+    tank.set_battery_limits(12200, 11000)
+    tank.battery_clear()
+    assert tank.compensation() == Compensation(13400, 1.031)
+    tank.set_compensation(0)
+    assert t.sent == ["B LIM", "B LIM 12200 11000", "B CLR", "B CMP", "B CMP 0"]

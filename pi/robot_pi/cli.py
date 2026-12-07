@@ -59,7 +59,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(tank.config())
             elif args.cmd == "battery":
                 b = tank.battery()
-                print(f"{b.volts:.3f} V (block {b.block_mv} mV)")
+                state = f", {b.state.name}" if b.state is not None else ""
+                print(f"{b.volts:.3f} V (block {b.block_mv} mV{state})")
             elif args.cmd == "stop":
                 tank.stop()
             elif args.cmd == "estop":

@@ -6,6 +6,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
+from enum import IntEnum
 from typing import Protocol
 
 DEFAULT_BAUD = 115200
@@ -33,6 +34,14 @@ class TankTimeout(Exception):
     """No reply (or no EV BOOT) within the timeout."""
 
 
+class BatteryState(IntEnum):
+    """Latched low-battery state (firmware >= 0.3.0)."""
+
+    OK = 0
+    LOW = 1  # warning, motors still run
+    CRIT = 2  # cutoff: motors stopped, non-zero M -> ERR LOWBAT until "B CLR"
+
+
 @dataclass(frozen=True)
 class Status:
     target_left: int
@@ -40,6 +49,7 @@ class Status:
     current_left: int
     current_right: int
     failsafe: bool
+    battery: BatteryState | None = None  # None: firmware < 0.3.0
 
 
 @dataclass(frozen=True)
@@ -55,17 +65,31 @@ class Config:
 class Battery:
     mv: int
     block_mv: int
+    state: BatteryState | None = None  # None: firmware < 0.3.0
 
     @property
     def volts(self) -> float:
         return self.mv / 1000
 
 
-def _ints(reply: str, prefix: str, count: int) -> list[int]:
+def _ints(reply: str, prefix: str, count: int, optional: int = 0) -> list[int]:
+    """Parse "<prefix> n1 n2 ...": `count` fields, plus up to `optional` trailing ones."""
     parts = reply.split()
-    if not parts or parts[0] != prefix or len(parts) != count + 1:
+    if not parts or parts[0] != prefix or not count <= len(parts) - 1 <= count + optional:
         raise ValueError(f"unexpected reply: {reply!r}")
     return [int(p) for p in parts[1:]]
+
+
+@dataclass(frozen=True)
+class BatteryLimits:
+    warn_mv: int
+    cut_mv: int  # 0 = cutoff disabled
+
+
+@dataclass(frozen=True)
+class Compensation:
+    ref_mv: int  # 0 = off
+    factor: float  # duty multiplier currently applied
 
 
 class Tank:
@@ -197,17 +221,36 @@ class Tank:
         return parts[2]
 
     def status(self) -> Status:
-        tl, tr, cl, cr, fs = _ints(self.command("Q"), "ST", 5)
-        return Status(tl, tr, cl, cr, bool(fs))
+        tl, tr, cl, cr, fs, *bat = _ints(self.command("Q"), "ST", 5, optional=1)
+        return Status(tl, tr, cl, cr, bool(fs), BatteryState(bat[0]) if bat else None)
 
     def config(self) -> Config:
         return Config(*_ints(self.command("C"), "CFG", 5))
 
     def battery(self) -> Battery:
-        return Battery(*_ints(self.command("B"), "BAT", 2))
+        mv, block_mv, *state = _ints(self.command("B"), "BAT", 2, optional=1)
+        return Battery(mv, block_mv, BatteryState(state[0]) if state else None)
 
     def battery_calibrate(self, mv: int) -> None:
         self._ok(f"B CAL {int(mv)}")
 
     def battery_reset(self) -> None:
         self._ok("B RST")
+
+    def battery_limits(self) -> BatteryLimits:
+        return BatteryLimits(*_ints(self.command("B LIM"), "BLIM", 2))
+
+    def set_battery_limits(self, warn_mv: int, cut_mv: int) -> None:
+        self._ok(f"B LIM {int(warn_mv)} {int(cut_mv)}")
+
+    def battery_clear(self) -> None:
+        """Clear a latched LOW/CRIT state; it trips again if the voltage is still low."""
+        self._ok("B CLR")
+
+    def compensation(self) -> Compensation:
+        ref, permille = _ints(self.command("B CMP"), "BCMP", 2)
+        return Compensation(ref, permille / 1000)
+
+    def set_compensation(self, ref_mv: int) -> None:
+        """Scale duty by ref_mv / Vbat; 0 turns compensation off."""
+        self._ok(f"B CMP {int(ref_mv)}")

@@ -18,7 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define FW_VERSION "0.2.0"
+#define FW_VERSION "0.3.0"
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -61,6 +61,23 @@ static const uint8_t  BAT_FILTER_SHIFT = 4;       // IIR alpha = 1/16 per block 
 // so scale = Vref_mV * (R1 + R2) / R2  (= 17600 for 150k/10k)
 static const uint16_t BAT_SCALE_NOMINAL = (uint16_t)(BAT_VREF_MV * (BAT_R1 + BAT_R2) / BAT_R2);
 
+// Low-battery protection, LiFePO4 4S. Thresholds apply to the filtered voltage *under load*:
+// the pack sags under motor current, so they sit above the BMS cutoff (2.5 V/cell = 10.0 V).
+// A level must hold continuously for BAT_TRIP_MS to trip, so start-up current spikes do not.
+// Both states are latched: they clear only on reset or "B CLR" (a rested LiFePO4 rebounds
+// almost to nominal, so recovery by voltage would oscillate drive -> cut -> rebound -> drive).
+static const uint16_t DEFAULT_BAT_WARN_MV = 12000;  // 3.00 V/cell: warn, motors keep running
+static const uint16_t DEFAULT_BAT_CUT_MV  = 11200;  // 2.80 V/cell: smooth stop, M refused
+static const uint16_t BAT_TRIP_MS         = 2000;
+static const uint16_t BAT_PRESENT_MV      = 5000;   // below this: divider absent (USB-only bench), no protection
+
+// Duty compensation: duty *= ref / Vbat, so the motor sees the voltage it would at ref.
+// Off by default (ref = 0); "B CMP 13400" matches DEFAULT_MAX_DUTY (228 ~= 12 V at 13.4 V).
+static const uint16_t DEFAULT_BAT_COMP_REF_MV = 0;
+static const uint16_t BAT_COMP_MIN_Q8   = 192;      // factor limits: 0.75 .. 1.50
+static const uint16_t BAT_COMP_MAX_Q8   = 384;
+static const uint16_t BAT_COMP_PERIOD_MS = 100;     // factor update rate (filter tau is ~110 ms)
+
 static const uint16_t EEPROM_MAGIC = 0x7B02;
 static const int      EEPROM_ADDR  = 0;
 
@@ -83,6 +100,7 @@ static volatile int32_t  accelStepQ8;     // Q8 permille per tick
 static volatile int32_t  decelStepQ8;
 static volatile uint8_t  minDuty = DEFAULT_MIN_DUTY;
 static volatile uint8_t  maxDuty = DEFAULT_MAX_DUTY;
+static volatile uint16_t compQ8  = 256;   // duty compensation factor, Q8 (256 = 1.0)
 
 static volatile uint16_t tickCount;       // free-running tick counter
 static volatile uint16_t lastCmdTick;     // tick of the last valid host command
@@ -114,7 +132,9 @@ static inline uint8_t speedToDuty(uint16_t mag) {
   if (mag == 0) return 0;
   uint8_t lo = minDuty, hi = maxDuty;
   uint32_t span = (uint32_t)(hi - lo);
-  return lo + (uint8_t)((span * mag * 4195UL) >> 22);
+  uint16_t d = lo + (uint8_t)((span * mag * 4195UL) >> 22);
+  d = (uint16_t)(((uint32_t)d * compQ8) >> 8);
+  return d > 255 ? 255 : (uint8_t)d;
 }
 
 // Write PWM registers for both motors from current speeds (call with interrupts disabled or from ISR)
@@ -297,6 +317,87 @@ static uint16_t batteryMv() {
 }
 
 // ---------------------------------------------------------------------------
+// Low-battery protection and duty compensation (main loop only)
+// ---------------------------------------------------------------------------
+
+enum BatState : uint8_t { BAT_OK = 0, BAT_LOW = 1, BAT_CRIT = 2 };
+
+static uint16_t batWarnMv  = DEFAULT_BAT_WARN_MV;
+static uint16_t batCutMv   = DEFAULT_BAT_CUT_MV;    // 0 = cutoff disabled
+static uint16_t batCompRef = DEFAULT_BAT_COMP_REF_MV;
+static uint8_t  batState   = BAT_OK;
+static uint32_t batBelowWarnSince, batBelowCutSince;
+static bool     batBelowWarn, batBelowCut;
+
+static bool batPresent() {
+  return batValid && batteryMv() >= BAT_PRESENT_MV;
+}
+
+static void batEvent(const __FlashStringHelper *what, uint16_t mv) {
+  Serial.print(F("EV BAT "));
+  Serial.print(what);
+  Serial.print(' ');
+  Serial.println(mv);
+}
+
+static void batCutoff() {
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { motL.target = 0; motR.target = 0; }  // decel ramp
+}
+
+// True while `cond` has held continuously for BAT_TRIP_MS
+static bool held(bool cond, bool &active, uint32_t &since, uint32_t now) {
+  if (!cond) { active = false; return false; }
+  if (!active) { active = true; since = now; }
+  return (uint32_t)(now - since) >= BAT_TRIP_MS;
+}
+
+static void updateCompensation() {
+  uint16_t q8 = 256;
+  if (batCompRef && batPresent()) {
+    uint32_t f = ((uint32_t)batCompRef << 8) / batteryMv();
+    if (f < BAT_COMP_MIN_Q8) f = BAT_COMP_MIN_Q8;
+    if (f > BAT_COMP_MAX_Q8) f = BAT_COMP_MAX_Q8;
+    q8 = (uint16_t)f;
+  }
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { compQ8 = q8; }
+}
+
+// Call from loop()
+static void pollBatteryState() {
+  uint32_t now = millis();
+
+  static uint32_t lastComp;
+  if ((uint32_t)(now - lastComp) >= BAT_COMP_PERIOD_MS) {
+    lastComp = now;
+    updateCompensation();
+  }
+
+  if (!batPresent()) {                     // no reading: timers restart once one appears
+    batBelowWarn = batBelowCut = false;
+    return;
+  }
+  uint16_t mv = batteryMv();
+
+  if (batState != BAT_CRIT && batCutMv &&
+      held(mv < batCutMv, batBelowCut, batBelowCutSince, now)) {
+    batState = BAT_CRIT;
+    batCutoff();
+    batEvent(F("CRIT"), mv);
+    return;
+  }
+  if (batState == BAT_OK && held(mv < batWarnMv, batBelowWarn, batBelowWarnSince, now)) {
+    batState = BAT_LOW;
+    batEvent(F("LOW"), mv);
+  }
+}
+
+// Forget the latched state; it is re-evaluated from scratch (with the trip delay)
+static void batClear() {
+  batState = BAT_OK;
+  batBelowWarn = batBelowCut = false;
+}
+
+// ---------------------------------------------------------------------------
 // Protocol
 // ---------------------------------------------------------------------------
 
@@ -331,15 +432,60 @@ static bool parseWord(char *&p, const char *word) {
 }
 
 static void handleBattery(char *p) {
-  if (atEnd(p)) {                        // B -> BAT <filtered_mV> <last_block_mV>
+  if (atEnd(p)) {                        // B -> BAT <filtered_mV> <last_block_mV> <state>
     if (!batValid) { reply(F("ERR NODATA")); return; }
     Serial.print(F("BAT "));
     Serial.print(batteryMv()); Serial.print(' ');
-    Serial.println(batLastBlockMv);
+    Serial.print(batLastBlockMv); Serial.print(' ');
+    Serial.println(batState);
     return;
   }
 
-  long mv;
+  long mv, mv2;
+  if (parseWord(p, "LIM")) {             // B LIM [<warn_mV> <cut_mV>] : protection thresholds
+    if (atEnd(p)) {
+      Serial.print(F("BLIM "));
+      Serial.print(batWarnMv); Serial.print(' ');
+      Serial.println(batCutMv);
+      return;
+    }
+    if (!parseLong(p, mv) || !parseLong(p, mv2) || !atEnd(p)) { reply(F("ERR ARGS")); return; }
+    // cut = 0 disables the cutoff; otherwise both 9000..15000 with warn > cut
+    if (mv < 9000 || mv > 15000 || (mv2 != 0 && (mv2 < 9000 || mv2 >= mv))) {
+      reply(F("ERR RANGE"));
+      return;
+    }
+    batWarnMv = (uint16_t)mv;
+    batCutMv  = (uint16_t)mv2;
+    batBelowWarn = batBelowCut = false;  // restart trip timers against the new levels
+    reply(F("OK"));
+    return;
+  }
+
+  if (parseWord(p, "CLR")) {             // B CLR : clear latched LOW/CRIT
+    if (!atEnd(p)) { reply(F("ERR ARGS")); return; }
+    batClear();
+    reply(F("OK"));
+    return;
+  }
+
+  if (parseWord(p, "CMP")) {             // B CMP [<ref_mV>] : duty compensation, 0 = off
+    if (atEnd(p)) {
+      uint16_t q8;
+      ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { q8 = compQ8; }
+      Serial.print(F("BCMP "));
+      Serial.print(batCompRef); Serial.print(' ');
+      Serial.println((uint16_t)(((uint32_t)q8 * 1000UL + 128) >> 8));  // factor, permille
+      return;
+    }
+    if (!parseLong(p, mv) || !atEnd(p)) { reply(F("ERR ARGS")); return; }
+    if (mv != 0 && (mv < 9000 || mv > 15000)) { reply(F("ERR RANGE")); return; }
+    batCompRef = (uint16_t)mv;
+    updateCompensation();
+    reply(F("OK"));
+    return;
+  }
+
   if (parseWord(p, "CAL")) {             // B CAL <actual_mV> : calibrate against a multimeter
     if (!parseLong(p, mv) || !atEnd(p)) { reply(F("ERR ARGS")); return; }
     if (mv < 5000 || mv > 20000) { reply(F("ERR RANGE")); return; }
@@ -395,7 +541,8 @@ static void sendStatus() {
   Serial.print(tr); Serial.print(' ');
   Serial.print((int16_t)(cl / 256)); Serial.print(' ');
   Serial.print((int16_t)(cr / 256)); Serial.print(' ');
-  Serial.println(fs ? 1 : 0);
+  Serial.print(fs ? 1 : 0); Serial.print(' ');
+  Serial.println(batState);
 }
 
 static void sendConfig() {
@@ -416,12 +563,13 @@ static void handleLine(char *line) {
     case 'M': {  // M <left> <right> : ramped target speeds, -1000..1000
       if (!parseLong(p, a) || !parseLong(p, b) || !atEnd(p)) { reply(F("ERR ARGS")); return; }
       if (a < -SPEED_MAX || a > SPEED_MAX || b < -SPEED_MAX || b > SPEED_MAX) { reply(F("ERR RANGE")); return; }
+      touchHost();
+      if (batState == BAT_CRIT && (a != 0 || b != 0)) { reply(F("ERR LOWBAT")); return; }
       ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
         motL.target = (int16_t)a;
         motR.target = (int16_t)b;
         failsafe = false;
       }
-      touchHost();
       reply(F("OK"));
       return;
     }
@@ -492,7 +640,7 @@ static void handleLine(char *line) {
       reply(F("PONG"));
       return;
 
-    case 'B':  // battery: B | B CAL <mV> | B RST | B SCL
+    case 'B':  // battery: B | B CAL <mV> | B RST | B SCL | B LIM [..] | B CLR | B CMP [..]
       touchHost();
       handleBattery(p);
       return;
@@ -559,6 +707,7 @@ void setup() {
 void loop() {
   pollSerial();
   pollBattery();
+  pollBatteryState();
 
   // Report failsafe transitions (the ISR only sets the flag)
   static bool fsReported = false;

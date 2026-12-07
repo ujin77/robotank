@@ -1,0 +1,48 @@
+---
+- name: Install system packages
+  ansible.builtin.apt:
+    name:
+      - git
+      - python3-venv
+      - python3-pip
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  become: true
+
+- name: Add robot user to dialout (serial port access)
+  ansible.builtin.user:
+    name: "{{ robot_user }}"
+    groups: dialout
+    append: true
+  become: true
+
+- name: Stable /dev/{{ robot_nano_symlink }} symlink for the Nano
+  ansible.builtin.template:
+    src: 99-robot-nano.rules.j2
+    dest: /etc/udev/rules.d/99-robot-nano.rules
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  notify: Reload udev
+
+- name: Check out the repository
+  ansible.builtin.git:
+    repo: "{{ robot_repo_url }}"
+    dest: "{{ robot_repo_dest }}"
+    version: "{{ robot_repo_version }}"
+  become: true
+  become_user: "{{ robot_user }}"
+
+- name: Install robot_pi into a venv
+  ansible.builtin.pip:
+    name: "{{ robot_repo_dest }}/pi"
+    virtualenv: "{{ robot_venv }}"
+    virtualenv_command: python3 -m venv
+  become: true
+  become_user: "{{ robot_user }}"
+
+- name: Install arduino-cli
+  ansible.builtin.include_tasks: arduino_cli.yml
+  when: robot_install_arduino_cli | bool

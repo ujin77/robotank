@@ -1,0 +1,5 @@
+---
+- name: Provision robot Raspberry Pi
+  hosts: robot
+  roles:
+    - robot_pi

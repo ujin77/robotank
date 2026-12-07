@@ -1,0 +1,16 @@
+---
+# User the robot code runs as (must be in the dialout group for the serial port)
+robot_user: "{{ ansible_user | default('pi') }}"
+
+robot_repo_url: https://github.com/ujin77/robotank.git
+robot_repo_version: main
+robot_repo_dest: "/home/{{ robot_user }}/robotank"
+robot_venv: "/home/{{ robot_user }}/.venvs/robotank"
+
+# USB-serial chip on the Nano: CH340 clones = 1a86:7523, FTDI originals = 0403:6001
+robot_nano_usb_vendor: "1a86"
+robot_nano_usb_product: "7523"
+robot_nano_symlink: ttyNano
+
+# Optional: build and flash the sketch from the Pi with arduino-cli
+robot_install_arduino_cli: false

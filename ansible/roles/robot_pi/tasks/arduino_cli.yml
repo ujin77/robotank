@@ -1,0 +1,20 @@
+---
+- name: Download arduino-cli installer
+  ansible.builtin.get_url:
+    url: https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh
+    dest: /tmp/arduino-cli-install.sh
+    mode: "0755"
+
+- name: Install arduino-cli to /usr/local/bin
+  ansible.builtin.command: sh /tmp/arduino-cli-install.sh
+  args:
+    chdir: /usr/local
+    creates: /usr/local/bin/arduino-cli
+  become: true
+
+- name: Install AVR core
+  ansible.builtin.command: arduino-cli core install arduino:avr
+  register: avr_core
+  changed_when: "'already installed' not in avr_core.stdout + avr_core.stderr"
+  become: true
+  become_user: "{{ robot_user }}"

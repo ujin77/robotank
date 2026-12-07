@@ -1,0 +1,22 @@
+# Arduino IDE / arduino-cli build output
+firmware/**/build/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# Ansible
+*.retry
+ansible/inventory.ini
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store

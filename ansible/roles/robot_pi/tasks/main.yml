@@ -17,13 +17,20 @@
     append: true
   become: true
 
-- name: Stable /dev/{{ robot_nano_symlink }} symlink for the Nano
+- name: Stable /dev/{{ robot_tank_symlink }} symlink for the motor controller
   ansible.builtin.template:
-    src: 99-robot-nano.rules.j2
-    dest: /etc/udev/rules.d/99-robot-nano.rules
+    src: 99-robot-tank.rules.j2
+    dest: /etc/udev/rules.d/99-robot-tank.rules
     owner: root
     group: root
     mode: "0644"
+  become: true
+  notify: Reload udev
+
+- name: Remove the old Nano-only udev rule
+  ansible.builtin.file:
+    path: /etc/udev/rules.d/99-robot-nano.rules
+    state: absent
   become: true
   notify: Reload udev
 

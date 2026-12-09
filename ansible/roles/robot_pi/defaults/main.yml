@@ -7,10 +7,19 @@ robot_repo_version: main
 robot_repo_dest: "/home/{{ robot_user }}/robotank"
 robot_venv: "/home/{{ robot_user }}/.venvs/robotank"
 
-# USB-serial chip on the Nano: CH340 clones = 1a86:7523, FTDI originals = 0403:6001
-robot_nano_usb_vendor: "1a86"
-robot_nano_usb_product: "7523"
-robot_nano_symlink: ttyNano
+# Motor controller board: nano | stm32
+robot_mcu: nano
+# USB IDs per board. Nano: CH340 clones = 1a86:7523 (FTDI originals = 0403:6001).
+# STM32 (Blue Pill, STM32duino USB CDC) = 0483:5740.
+robot_mcu_usb_ids:
+  nano:
+    vendor: "1a86"
+    product: "7523"
+  stm32:
+    vendor: "0483"
+    product: "5740"
+# Stable name for the controller's serial port: /dev/<robot_tank_symlink>
+robot_tank_symlink: ttyTank
 
 # Optional: build and flash the sketch from the Pi with arduino-cli
 robot_install_arduino_cli: false

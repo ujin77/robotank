@@ -1,3 +1,5 @@
+# Builds/flashes the Nano sketch from the Pi. The STM32 board is flashed over SWD
+# (ST-Link + STM32CubeProgrammer) from the workstation, not from the Pi.
 ---
 - name: Download arduino-cli installer
   ansible.builtin.get_url:

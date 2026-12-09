@@ -15,7 +15,7 @@ import time
 
 from .tank import Tank, TankError, TankTimeout
 
-DEFAULT_PORT = os.environ.get("ROBOT_TANK_PORT", "/dev/ttyNano")
+DEFAULT_PORT = os.environ.get("ROBOT_TANK_PORT", "/dev/ttyTank")
 
 
 def main(argv: list[str] | None = None) -> int:

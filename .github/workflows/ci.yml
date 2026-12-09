@@ -22,22 +22,46 @@ jobs:
       - run: pytest -q
 
   firmware:
+    name: firmware (${{ matrix.name }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: nano
+            fqbn: arduino:avr:nano
+            platforms: |
+              - name: arduino:avr
+            libraries: "[]"
+            sketch-paths: |
+              - firmware/wall_e_nano_v3
+          - name: stm32-usb
+            fqbn: STMicroelectronics:stm32:GenF1:pnum=BLUEPILL_F103C8,usb=CDCgen
+            platforms: |
+              - name: STMicroelectronics:stm32
+                source-url: https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json
+            libraries: |
+              - name: U8g2
+            sketch-paths: |
+              - firmware/wall_e_stm32
+              - firmware/oled_test
+          - name: stm32-uart
+            fqbn: STMicroelectronics:stm32:GenF1:pnum=BLUEPILL_F103C8,usb=none
+            platforms: |
+              - name: STMicroelectronics:stm32
+                source-url: https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json
+            libraries: |
+              - name: U8g2
+            sketch-paths: |
+              - firmware/wall_e_stm32
     steps:
       - uses: actions/checkout@v4
-      - name: Check that the sketch exists
-        id: sketch
-        run: |
-          if [ -f firmware/tank_fw/tank_fw.ino ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::firmware/tank_fw/tank_fw.ino not committed yet, skipping compile"
-          fi
-      - if: steps.sketch.outputs.present == 'true'
-        uses: arduino/compile-sketches@v1
+      - uses: arduino/compile-sketches@v1
         with:
-          fqbn: arduino:avr:nano
-          sketch-paths: firmware/tank_fw
+          fqbn: ${{ matrix.fqbn }}
+          platforms: ${{ matrix.platforms }}
+          libraries: ${{ matrix.libraries }}
+          sketch-paths: ${{ matrix.sketch-paths }}
           enable-warnings-report: true
 
   ansible:

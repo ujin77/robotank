@@ -1,2 +1,0 @@
-# {{ ansible_managed }}
-SUBSYSTEM=="tty", ATTRS{idVendor}=="{{ robot_nano_usb_vendor }}", ATTRS{idProduct}=="{{ robot_nano_usb_product }}", SYMLINK+="{{ robot_nano_symlink }}", GROUP="dialout", MODE="0660"

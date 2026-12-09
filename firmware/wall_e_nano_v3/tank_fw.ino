@@ -27,7 +27,7 @@
 // PWM frequency:
 //   1 -> ~31.4 kHz (inaudible, slightly above the 25 kHz BTS7960 datasheet figure)
 //   8 -> ~3.9 kHz  (audible whine, well within spec)
-#define PWM_PRESCALER 1
+#define PWM_PRESCALER 8
 
 static const uint32_t SERIAL_BAUD = 115200;
 

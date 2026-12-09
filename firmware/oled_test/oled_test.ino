@@ -91,7 +91,7 @@ void loop() {
   u8g2.clearBuffer();
 
   u8g2.setFont(u8g2_font_6x10_tf);
-  u8g2.drawStr(0, 10, "Blue Pill OLED test");
+  u8g2.drawStr(0, 10, "Wall-E started :-)");
   u8g2.drawHLine(0, 13, 128);
 
   u8g2.setFont(u8g2_font_logisoso24_tn);   // digits and ':' only

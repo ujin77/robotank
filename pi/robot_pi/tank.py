@@ -35,7 +35,7 @@ class TankTimeout(Exception):
 
 
 class BatteryState(IntEnum):
-    """Latched low-battery state (firmware >= 0.3.0)."""
+    """Latched low-battery state (Nano firmware >= 0.4.0)."""
 
     OK = 0
     LOW = 1  # warning, motors still run
@@ -49,7 +49,7 @@ class Status:
     current_left: int
     current_right: int
     failsafe: bool
-    battery: BatteryState | None = None  # None: firmware < 0.3.0
+    battery: BatteryState | None = None  # None: no battery protection (STM32, Nano < 0.4.0)
 
 
 @dataclass(frozen=True)
@@ -65,7 +65,7 @@ class Config:
 class Battery:
     mv: int
     block_mv: int
-    state: BatteryState | None = None  # None: firmware < 0.3.0
+    state: BatteryState | None = None  # None: no battery protection (STM32, Nano < 0.4.0)
 
     @property
     def volts(self) -> float:

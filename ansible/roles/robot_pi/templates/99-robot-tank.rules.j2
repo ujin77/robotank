@@ -1,0 +1,5 @@
+# {{ ansible_managed }}
+# Motor controller: {{ robot_mcu }} -> /dev/{{ robot_tank_symlink }}
+# ID_MM_DEVICE_IGNORE: keep ModemManager from probing the port (it grabs ttyACM* devices)
+{% set ids = robot_mcu_usb_ids[robot_mcu] %}
+SUBSYSTEM=="tty", ATTRS{idVendor}=="{{ ids.vendor }}", ATTRS{idProduct}=="{{ ids.product }}", SYMLINK+="{{ robot_tank_symlink }}", ENV{ID_MM_DEVICE_IGNORE}="1", GROUP="dialout", MODE="0660"

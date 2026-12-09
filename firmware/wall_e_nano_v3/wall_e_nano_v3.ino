@@ -18,7 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define FW_VERSION "0.3.0"
+#define FW_VERSION "0.4.0"
 
 // ---------------------------------------------------------------------------
 // Configuration

@@ -10,10 +10,10 @@
 | `firmware/wall_e_nano_v3/` | скетч Arduino IDE для Nano |
 | `firmware/wall_e_stm32/` | той самий протокол на STM32 (PWM 20 кГц, OLED), див. README там |
 | `firmware/oled_test/` | тест плати STM32 + OLED |
-| `pi/` | Python-пакет `robot_pi`: клієнт протоколу + CLI `robot-tank` |
+| `pi/` | Python-пакет `robot_pi`: клієнт протоколу, CLI `robot-tank`, десктопний GUI `wall-e-gui` |
 | `docs/protocol.md` | підключення, протокол Nano ↔ Pi, калібрування |
 | `ansible/` | підготовка Pi: пакети, udev `/dev/ttyTank`, venv з `robot_pi` |
-| `.github/workflows/ci.yml` | збірка прошивки, ruff + pytest, syntax-check Ansible |
+| `.github/workflows/ci.yml` | збірка прошивки, ruff + pytest, тест GUI на macOS, syntax-check Ansible |
 
 ## Швидкий старт
 
@@ -30,6 +30,26 @@ robot-tank --port /dev/ttyUSB0 version
 robot-tank status
 robot-tank move 300 300 --hold 2
 ```
+
+**Десктоп (macOS, також Linux/Windows) — GUI для керування й перевірки протоколу:**
+
+```bash
+cd pi
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e ".[gui]"
+wall-e-gui            # або: python -m robot_pi.gui
+```
+
+* Порт обирається зі списку (на macOS лише `/dev/cu.*`; контролери Nano/CH340 і STM32 позначені ★),
+  можна вписати шлях вручну. Пункт «Симулятор» — спробувати без заліза.
+* Керування: джойстик мишею, клавіші W/A/S/D або стрілки (з будь-якою розкладкою), вкладка «Гусениці»
+  з окремими повзунками; «Макс. швидкість» обмежує все. `Esc` — `S`, пробіл — `X`.
+  Поки рух ненульовий, `M` повторюється кожні 150 мс як keepalive; при втраті фокусу вікна танк зупиняється.
+* «Команди протоколу» — кожна команда з `docs/protocol.md` з полями аргументів і відповіддю;
+  внизу журнал обміну і поле для довільного рядка (з історією ↑/↓, без локальної перевірки довжини — видно `ERR LEN`).
+* «Самоперевірка» проганяє всі команди та коди помилок, не рушаючи танк і не змінюючи налаштувань
+  (A/D/T надсилаються з поточними значеннями з `C`; `B CAL`/`B RST` не чіпаються).
+* Опитування `Q`/`B` скидає таймер failsafe — щоб перевірити `T`, зніми «Опитувати статус».
 
 **Pi (Ansible):**
 

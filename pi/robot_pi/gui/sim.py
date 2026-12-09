@@ -1,0 +1,179 @@
+"""In-process tank_fw simulator: lets you try the GUI (and run tests) without hardware.
+
+Follows docs/protocol.md closely enough for the protocol tester: replies,
+error codes, ramps and the failsafe timer. Not a model of the motors.
+"""
+
+from __future__ import annotations
+
+import queue
+import threading
+import time
+
+SIM_PORT = "sim://tank"
+SIM_VERSION = "0.0.0-sim"
+LINE_MAX = 40  # firmware buffer incl. terminator
+
+
+class SimulatedTank:
+    """Transport-compatible fake controller (write/readline/close)."""
+
+    def __init__(self, read_timeout: float = 0.05, battery_mv: int | None = 13250):
+        self.read_timeout = read_timeout
+        self.battery_mv = battery_mv
+        self._rx: queue.Queue[bytes] = queue.Queue()
+        self._buf = b""
+        self._lock = threading.Lock()
+        self.accel, self.decel, self.dmin, self.dmax, self.timeout = 2000, 4000, 0, 228, 500
+        self.target = [0, 0]
+        self.current = [0.0, 0.0]
+        self.failsafe = False
+        self.scale = self.nominal = 5700
+        self._last_cmd = self._last_tick = time.monotonic()
+        self._emit(f"EV BOOT tank_fw {SIM_VERSION}")
+
+    # -- transport --------------------------------------------------------
+
+    def write(self, data: bytes) -> int:
+        with self._lock:
+            self._buf += data
+            while b"\n" in self._buf:
+                raw, self._buf = self._buf.split(b"\n", 1)
+                line = raw.replace(b"\r", b"")
+                if len(line) >= LINE_MAX:
+                    self._emit("ERR LEN")
+                    continue
+                self._handle(line.decode("ascii", errors="replace"))
+        return len(data)
+
+    def readline(self) -> bytes:
+        self._tick()
+        try:
+            return self._rx.get(timeout=self.read_timeout)
+        except queue.Empty:
+            self._tick()
+            return b""
+
+    def close(self) -> None:
+        pass
+
+    # -- model ------------------------------------------------------------
+
+    def _emit(self, line: str) -> None:
+        self._rx.put((line + "\r\n").encode())
+
+    def _tick(self) -> None:
+        now = time.monotonic()
+        dt, self._last_tick = now - self._last_tick, now
+        if self.timeout and not self.failsafe and now - self._last_cmd > self.timeout / 1000:
+            self.failsafe = True
+            self.target = [0, 0]
+            self._emit("EV FAILSAFE")
+        for i in range(2):
+            cur, tgt = self.current[i], self.target[i]
+            away = abs(tgt) > abs(cur) and (tgt >= 0) == (cur >= 0)
+            step = (self.accel if away else self.decel) * dt
+            if abs(tgt - cur) <= step:
+                self.current[i] = float(tgt)
+            else:
+                self.current[i] = cur + step if tgt > cur else cur - step
+
+    def _handle(self, line: str) -> None:
+        parts = line.split()
+        if not parts:
+            return
+        cmd, args = parts[0].upper(), parts[1:]
+
+        def ints(n: int) -> list[int] | None:
+            if len(args) != n:
+                return None
+            try:
+                return [int(a) for a in args]
+            except ValueError:
+                return None
+
+        def ok() -> None:
+            self._last_cmd = time.monotonic()
+            self._emit("OK")
+
+        if cmd == "M":
+            v = ints(2)
+            if v is None:
+                return self._emit("ERR ARGS")
+            if any(abs(x) > 1000 for x in v):
+                return self._emit("ERR RANGE")
+            self.target, self.failsafe = v, False
+            return ok()
+        if cmd in ("S", "X", "Q", "C", "P", "V") and args:
+            return self._emit("ERR ARGS")
+        self._last_cmd = time.monotonic()
+        if cmd == "S":
+            self.target = [0, 0]
+            return ok()
+        if cmd == "X":
+            self.target, self.current = [0, 0], [0.0, 0.0]
+            return ok()
+        if cmd == "A":
+            v = ints(2)
+            if v is None:
+                return self._emit("ERR ARGS")
+            if not all(1 <= x <= 20000 for x in v):
+                return self._emit("ERR RANGE")
+            self.accel, self.decel = v
+            return ok()
+        if cmd == "D":
+            v = ints(2)
+            if v is None:
+                return self._emit("ERR ARGS")
+            if v[0] < 0 or v[1] > 255 or v[0] >= v[1]:
+                return self._emit("ERR RANGE")
+            self.dmin, self.dmax = v
+            return ok()
+        if cmd == "T":
+            v = ints(1)
+            if v is None:
+                return self._emit("ERR ARGS")
+            if v[0] != 0 and not 50 <= v[0] <= 30000:
+                return self._emit("ERR RANGE")
+            self.timeout = v[0]
+            return ok()
+        if cmd == "Q":
+            c = [int(x) for x in self.current]
+            return self._emit(
+                f"ST {self.target[0]} {self.target[1]} {c[0]} {c[1]} {int(self.failsafe)}"
+            )
+        if cmd == "C":
+            return self._emit(
+                f"CFG {self.accel} {self.decel} {self.dmin} {self.dmax} {self.timeout}"
+            )
+        if cmd == "P":
+            return self._emit("PONG")
+        if cmd == "V":
+            return self._emit(f"VER tank_fw {SIM_VERSION}")
+        if cmd == "B":
+            return self._battery(args)
+        self._emit("ERR CMD")
+
+    def _battery(self, args: list[str]) -> None:
+        sub = args[0].upper() if args else ""
+        if not args:
+            if self.battery_mv is None:
+                return self._emit("ERR NODATA")
+            return self._emit(f"BAT {self.battery_mv} {self.battery_mv + 7}")
+        if sub == "CAL":
+            if len(args) != 2 or not args[1].lstrip("-").isdigit():
+                return self._emit("ERR ARGS")
+            mv = int(args[1])
+            if not 5000 <= mv <= 20000:
+                return self._emit("ERR RANGE")
+            if self.battery_mv is None:
+                return self._emit("ERR NODATA")
+            self.scale = self.scale * mv // self.battery_mv
+            self.battery_mv = mv
+            return self._emit("OK")
+        if sub in ("RST", "SCL") and len(args) == 1:
+            if sub == "RST":
+                self.scale = self.nominal
+                return self._emit("OK")
+            return self._emit(f"BSCL {self.scale} {self.nominal}")
+        self._emit("ERR ARGS")

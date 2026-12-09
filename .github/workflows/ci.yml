@@ -21,6 +21,22 @@ jobs:
       - run: ruff format --check .
       - run: pytest -q
 
+  gui-macos:
+    name: desktop GUI (macOS)
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: pi
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev,gui]"
+      - run: pytest -q
+
   firmware:
     name: firmware (${{ matrix.name }})
     runs-on: ubuntu-latest

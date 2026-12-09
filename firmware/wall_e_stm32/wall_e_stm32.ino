@@ -353,7 +353,7 @@ static uint16_t batteryMv() {
 // Protocol
 // ---------------------------------------------------------------------------
 
-static const uint8_t LINE_MAX = 40;
+static const uint8_t CMD_LINE_MAX = 40;
 
 static void reply(const char *s) { Serial.println(s); }
 
@@ -578,7 +578,7 @@ static void handleLine(char *line) {
 }
 
 static void pollSerial() {
-  static char buf[LINE_MAX];
+  static char buf[CMD_LINE_MAX];
   static uint8_t len = 0;
   static bool overflow = false;
 
@@ -592,7 +592,7 @@ static void pollSerial() {
       overflow = false;
       continue;
     }
-    if (len < LINE_MAX - 1) buf[len++] = c;
+    if (len < CMD_LINE_MAX - 1) buf[len++] = c;
     else overflow = true;
   }
 }

@@ -56,9 +56,9 @@ static const uint32_t PIN_R_LPWM   = PB1;        // TIM3_CH4
 static const uint32_t PIN_EN_LEFT  = PB12;
 static const uint32_t PIN_EN_RIGHT = PB13;
 static const uint32_t PIN_BAT      = PA0;
-static const uint32_t PIN_LED      = PC13;       // active low
-static const uint32_t PIN_SCL      = PB6;
-static const uint32_t PIN_SDA      = PB7;
+static const uint32_t STATUS_LED_PIN = PC13;       // active low
+static const uint32_t OLED_SCL_PIN = PB6;
+static const uint32_t OLED_SDA_PIN = PB7;
 
 // Motors on a tank are mounted mirrored: flip one so that +speed means "forward" for both
 static const bool INVERT_LEFT  = false;
@@ -626,8 +626,8 @@ static bool i2cProbe(uint8_t addr) {
 }
 
 static void setupOled() {
-  Wire.setSCL(PIN_SCL);
-  Wire.setSDA(PIN_SDA);
+  Wire.setSCL(OLED_SCL_PIN);
+  Wire.setSDA(OLED_SDA_PIN);
   Wire.begin();
   uint8_t addr = 0;
   if (i2cProbe(0x3C))      addr = 0x3C;
@@ -714,7 +714,7 @@ static void pollOled() {
 static void pollLed() {
   uint32_t now = millis();
   bool on = failsafe ? ((now / 100) & 1) : ((now % 1000) < 50);
-  digitalWrite(PIN_LED, on ? LOW : HIGH);
+  digitalWrite(STATUS_LED_PIN, on ? LOW : HIGH);
 }
 
 // ---------------------------------------------------------------------------
@@ -725,8 +725,8 @@ void setup() {
   pinMode(PIN_EN_RIGHT, OUTPUT);
   digitalWrite(PIN_EN_LEFT, LOW);
   digitalWrite(PIN_EN_RIGHT, LOW);
-  pinMode(PIN_LED, OUTPUT);
-  digitalWrite(PIN_LED, HIGH);
+  pinMode(STATUS_LED_PIN, OUTPUT);
+  digitalWrite(STATUS_LED_PIN, HIGH);
 
   accelStepQ8  = rateToStepQ8(DEFAULT_ACCEL);
   decelStepQ8  = rateToStepQ8(DEFAULT_DECEL);

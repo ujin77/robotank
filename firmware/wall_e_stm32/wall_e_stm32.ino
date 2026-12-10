@@ -33,7 +33,6 @@
 //   - B SCL reports the STM32 scale (mV per unit of ADC_bat/ADC_vrefint), not the Nano Q16 value.
 
 #include <Arduino.h>
-#include <EEPROM.h>
 #include <Wire.h>
 #include <U8g2lib.h>
 #include <stdlib.h>
@@ -90,8 +89,7 @@ static const uint8_t  BAT_FILTER_SHIFT = 4;       // IIR alpha = 1/16 per block 
 // mV = K * sum(bat) / sum(vref);  K = VREFINT_mV * (R1 + R2) / R2  (= 6840 for 47k/10k)
 static const uint16_t BAT_K_NOMINAL = (uint16_t)(VREFINT_MV * (BAT_R1 + BAT_R2) / BAT_R2);
 
-static const uint16_t EEPROM_MAGIC = 0x7B32;      // differs from the Nano layout on purpose
-static const uint32_t EEPROM_ADDR  = 0;
+static const uint16_t EEPROM_MAGIC = 0x7B32;      // calibration record marker, differs from the Nano layout
 
 // OLED
 static const uint32_t OLED_FRAME_MS = 200;        // new frame every 200 ms, sent one row per loop pass
@@ -287,25 +285,56 @@ static bool batKInRange(uint32_t k) {
   return k > BAT_K_NOMINAL * 3UL / 4 && k < BAT_K_NOMINAL * 5UL / 4;
 }
 
-static void loadBatCal() {
-  BatCal c;
-  EEPROM.get(EEPROM_ADDR, c);
-  if (c.magic == EEPROM_MAGIC && (uint16_t)~c.k == c.kInv && batKInRange(c.k)) {
-    batK = c.k;
-  } else {
-    batK = BAT_K_NOMINAL;
-  }
+// Calibration lives in the last 1 KB page of the flash the chip actually has.
+// The EEPROM library is NOT used on purpose: for BLUEPILL_F103C8 it takes the flash end
+// from the CMSIS header (FLASH_BANK1_END = 0x0801FFFF, i.e. 128 KB) and reads 0x0801FC00.
+// On chips with real 64 KB (many clones) that read is a bus fault -> HardFault in setup():
+// no USB CDC port, blank OLED.
+static const uint32_t CAL_PAGE_SIZE = 1024;      // F103 low/medium density page size
+
+extern uint32_t _sidata, _sdata, _edata;         // linker script symbols
+
+// Address of the calibration page, or 0 if there is no safe page to use
+static uint32_t calPageAddr() {
+  uint32_t kb = *(const volatile uint16_t *)FLASHSIZE_BASE;   // flash size register, KB
+  if (kb < 32 || kb > 512) kb = 64;                            // unreadable/odd value: assume 64 KB
+  uint32_t page = FLASH_BASE + kb * 1024UL - CAL_PAGE_SIZE;
+  // Never touch the program image (code + initialised data copied to RAM at boot)
+  uint32_t imageEnd = (uint32_t)&_sidata + ((uint32_t)&_edata - (uint32_t)&_sdata);
+  return page >= imageEnd ? page : 0;
 }
 
-// Flash emulation: one page erase + program for the whole record (~20-40 ms).
-// The CPU stalls while the flash is busy, the control tick is delayed;
-// PWM keeps running in hardware with the last values.
-static void saveBatCal() {
+static void loadBatCal() {
+  batK = BAT_K_NOMINAL;
+  uint32_t addr = calPageAddr();
+  if (!addr) return;
+  BatCal c;
+  memcpy(&c, (const void *)addr, sizeof(c));
+  if (c.magic == EEPROM_MAGIC && (uint16_t)~c.k == c.kInv && batKInRange(c.k)) batK = c.k;
+}
+
+// One page erase + 3 half-word writes (~20-40 ms). The CPU stalls while the flash is busy,
+// the control tick is delayed; PWM keeps running in hardware with the last values.
+static bool saveBatCal() {
+  uint32_t addr = calPageAddr();
+  if (!addr) return false;
   BatCal c = {EEPROM_MAGIC, batK, (uint16_t)~batK};
-  const uint8_t *b = reinterpret_cast<const uint8_t *>(&c);
-  eeprom_buffer_fill();
-  for (uint32_t i = 0; i < sizeof(c); i++) eeprom_buffered_write_byte(EEPROM_ADDR + i, b[i]);
-  eeprom_buffer_flush();
+  const uint16_t *w = reinterpret_cast<const uint16_t *>(&c);
+
+  FLASH_EraseInitTypeDef erase = {};
+  erase.TypeErase   = FLASH_TYPEERASE_PAGES;
+  erase.Banks       = FLASH_BANK_1;
+  erase.PageAddress = addr;
+  erase.NbPages     = 1;
+  uint32_t pageErr = 0;
+
+  bool ok = HAL_FLASH_Unlock() == HAL_OK;
+  if (ok) ok = HAL_FLASHEx_Erase(&erase, &pageErr) == HAL_OK;
+  for (uint32_t i = 0; ok && i < sizeof(c) / 2; i++) {
+    ok = HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, addr + i * 2, w[i]) == HAL_OK;
+  }
+  HAL_FLASH_Lock();
+  return ok;
 }
 
 static void setupAdc() {
@@ -408,8 +437,7 @@ static void handleBattery(char *p) {
     }
     batK = (uint16_t)newK;
     batFiltQ4 = (int32_t)mv << 4;        // re-seed filter in the new scale
-    saveBatCal();
-    reply("OK");
+    reply(saveBatCal() ? "OK" : "ERR FLASH");
     return;
   }
 
@@ -417,8 +445,7 @@ static void handleBattery(char *p) {
     if (!atEnd(p)) { reply("ERR ARGS"); return; }
     batK = BAT_K_NOMINAL;
     batValid = false;
-    saveBatCal();
-    reply("OK");
+    reply(saveBatCal() ? "OK" : "ERR FLASH");
     return;
   }
 

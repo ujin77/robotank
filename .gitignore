@@ -1,6 +1,10 @@
 # Arduino IDE / arduino-cli build output
 firmware/**/build/
 
+# PlatformIO / CLion
+.pio/
+cmake-build-*/
+
 # Python
 __pycache__/
 *.py[cod]

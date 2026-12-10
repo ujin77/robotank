@@ -73,8 +73,12 @@ MAC_VKEYS = {13: _FWD, 1: _BACK, 0: _LEFT, 2: _RIGHT}  # kVK_ANSI_W/S/A/D
 
 
 def drive_key(ev: QKeyEvent) -> str | None:
-    k = QT_KEYS.get(ev.key())
-    if k is None and sys.platform == "darwin":
+    key = ev.key()
+    k = QT_KEYS.get(key)
+    # Fall back to the physical key only for non-Latin letters (other layouts):
+    # a virtual key of 0 is also what synthetic events carry, and 0 is kVK_ANSI_A.
+    non_latin = 0x100 <= key < 0x01000000 or key == Qt.Key.Key_unknown
+    if k is None and non_latin and sys.platform == "darwin":
         k = MAC_VKEYS.get(ev.nativeVirtualKey())
     return k
 
@@ -678,8 +682,8 @@ class MainWindow(QMainWindow):
             return True
         if self._typing():
             return False
-        if t == QEvent.Type.KeyPress and ev.key() == Qt.Key.Key_Space:
-            if not ev.isAutoRepeat():
+        if ev.key() == Qt.Key.Key_Space:
+            if t == QEvent.Type.KeyPress and not ev.isAutoRepeat():
                 self.stop(True)
             return True
         k = drive_key(ev)

@@ -71,3 +71,25 @@ def test_window_connects_and_selftest_passes(app):
         assert spin(app, lambda: not win.connected and not win.link.running)
     finally:
         win.close()
+
+
+def test_drive_key_mac_fallback(app, monkeypatch):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+
+    from robot_pi.gui import app as gui_app
+
+    monkeypatch.setattr(gui_app.sys, "platform", "darwin")
+
+    def ev(key, vkey, text=""):
+        return QKeyEvent(
+            QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier, 0, vkey, 0, text
+        )
+
+    assert gui_app.drive_key(ev(Qt.Key.Key_W, 13, "w")) == "fwd"
+    # Space or Escape with virtual key 0 (synthetic events) must not count as "A"
+    assert gui_app.drive_key(ev(Qt.Key.Key_Space, 0, " ")) is None
+    assert gui_app.drive_key(ev(Qt.Key.Key_Escape, 0)) is None
+    # Other layouts: map by the physical key (here Greek letters on W/A)
+    assert gui_app.drive_key(ev(0x03C2, 13, "ς")) == "fwd"
+    assert gui_app.drive_key(ev(0x0391, 0, "α")) == "left"

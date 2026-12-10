@@ -48,10 +48,14 @@ static const uint32_t SERIAL_BAUD = 115200;      // USART1 only; ignored by USB 
 static const uint32_t PWM_FREQ_HZ = 20000;       // BTS7960 spec: up to 25 kHz
 static const uint32_t CONTROL_HZ  = 1000;        // control tick, 1 tick = 1 ms
 
-static const uint32_t PIN_L_RPWM   = PA6;        // TIM3_CH1
-static const uint32_t PIN_L_LPWM   = PA7;        // TIM3_CH2
-static const uint32_t PIN_R_RPWM   = PB0;        // TIM3_CH3
-static const uint32_t PIN_R_LPWM   = PB1;        // TIM3_CH4
+// PWM pins are PinName, not Arduino pin numbers: in the F103 pin map PA7, PB0 and PB1 are
+// listed first as TIM1_CH1N/CH2N/CH3N. With the plain number HardwareTimer::setMode() looks up
+// that TIM1 entry, sees a channel mismatch and calls Error_Handler() (endless loop in setup()).
+// The _ALT1 names select the TIM3 entries without AFIO remap.
+static const PinName  PIN_L_RPWM   = PA_6;       // TIM3_CH1
+static const PinName  PIN_L_LPWM   = PA_7_ALT1;  // TIM3_CH2
+static const PinName  PIN_R_RPWM   = PB_0_ALT1;  // TIM3_CH3
+static const PinName  PIN_R_LPWM   = PB_1_ALT1;  // TIM3_CH4
 static const uint32_t PIN_EN_LEFT  = PB12;
 static const uint32_t PIN_EN_RIGHT = PB13;
 static const uint32_t PIN_BAT      = PA0;
@@ -88,6 +92,10 @@ static const uint32_t BAT_SAMPLE_US   = 1000;     // one pair every 1 ms -> bloc
 static const uint8_t  BAT_FILTER_SHIFT = 4;       // IIR alpha = 1/16 per block -> tau ~250 ms
 // mV = K * sum(bat) / sum(vref);  K = VREFINT_mV * (R1 + R2) / R2  (= 6840 for 47k/10k)
 static const uint16_t BAT_K_NOMINAL = (uint16_t)(VREFINT_MV * (BAT_R1 + BAT_R2) / BAT_R2);
+
+// 1 = keep the B CAL result in flash across resets, 0 = RAM only (B CAL / B RST still work,
+// but the value is lost at reset). Temporarily 0 while bringing up the board.
+#define BAT_CAL_IN_FLASH 0
 
 static const uint16_t EEPROM_MAGIC = 0x7B32;      // calibration record marker, differs from the Nano layout
 
@@ -306,6 +314,9 @@ static uint32_t calPageAddr() {
 
 static void loadBatCal() {
   batK = BAT_K_NOMINAL;
+#if !BAT_CAL_IN_FLASH
+  return;
+#endif
   uint32_t addr = calPageAddr();
   if (!addr) return;
   BatCal c;
@@ -316,6 +327,9 @@ static void loadBatCal() {
 // One page erase + 3 half-word writes (~20-40 ms). The CPU stalls while the flash is busy,
 // the control tick is delayed; PWM keeps running in hardware with the last values.
 static bool saveBatCal() {
+#if !BAT_CAL_IN_FLASH
+  return true;   // RAM only
+#endif
   uint32_t addr = calPageAddr();
   if (!addr) return false;
   BatCal c = {EEPROM_MAGIC, batK, (uint16_t)~batK};
@@ -742,6 +756,23 @@ static void pollLed() {
   uint32_t now = millis();
   bool on = failsafe ? ((now / 100) & 1) : ((now % 1000) < 50);
   digitalWrite(STATUS_LED_PIN, on ? LOW : HIGH);
+}
+
+// ---------------------------------------------------------------------------
+// Fault indication: LED on PC13 lit steadily = HardFault (bad memory access, etc.).
+// Plain register access, works without USB/OLED. (Error_Handler() cannot be hooked the
+// same way: release builds define it as an inline endless loop via -DNDEBUG.)
+// ---------------------------------------------------------------------------
+
+static void faultLedInit() {
+  RCC->APB2ENR |= RCC_APB2ENR_IOPCEN;
+  GPIOC->CRH = (GPIOC->CRH & ~(0xFUL << 20)) | (0x2UL << 20);   // PC13 push-pull output, 2 MHz
+}
+
+extern "C" void HardFault_Handler(void) {
+  faultLedInit();
+  GPIOC->BRR = GPIO_BRR_BR13;    // active low -> on
+  for (;;) {}
 }
 
 // ---------------------------------------------------------------------------

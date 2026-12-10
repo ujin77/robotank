@@ -5,15 +5,19 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "robot-pi"
 version = "0.1.0"
-description = "Raspberry Pi side of the robotank: serial client for tank_fw"
+description = "wall_e host side: serial client, CLI and desktop GUI for tank_fw"
 requires-python = ">=3.11"
 dependencies = ["pyserial>=3.5"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.5"]
+gui = ["PySide6-Essentials>=6.6"]
 
 [project.scripts]
 robot-tank = "robot_pi.cli:main"
+
+[project.gui-scripts]
+wall-e-gui = "robot_pi.gui.app:main"
 
 [tool.setuptools.packages.find]
 include = ["robot_pi*"]

@@ -91,3 +91,14 @@ def test_too_long_command_rejected():
     with pytest.raises(ValueError):
         tank.command("X" * 40)
     assert t.sent == []
+
+
+def test_command_length_check_can_be_skipped():
+    long = "P" * 45
+    tank, t = make({long: ["ERR LEN"]})
+    with pytest.raises(ValueError):
+        tank.command(long)
+    with pytest.raises(TankError) as ei:
+        tank.command(long, check_len=False)
+    assert ei.value.code == "LEN"
+    assert t.sent == [long]

@@ -140,9 +140,12 @@ class Tank:
                     return
         raise TankTimeout("no EV BOOT from tank_fw")
 
-    def command(self, cmd: str) -> str:
-        """Send one command and return its reply; raise TankError on ERR."""
-        if len(cmd) > MAX_LINE:
+    def command(self, cmd: str, *, check_len: bool = True) -> str:
+        """Send one command and return its reply; raise TankError on ERR.
+
+        check_len=False lets an over-long line through, e.g. to test ERR LEN.
+        """
+        if check_len and len(cmd) > MAX_LINE:
             raise ValueError(f"command longer than {MAX_LINE} chars: {cmd!r}")
         with self._lock:
             self._t.write(cmd.encode("ascii") + b"\n")

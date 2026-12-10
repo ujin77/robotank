@@ -1,0 +1,820 @@
+// wall_e_stm32.ino — tracked chassis motor firmware, STM32 port
+// Board  : Blue Pill, STM32F103C8T6 (72 MHz), STM32duino core
+// Drivers: 2x BTS7960 (IBT-2), motors: 2x GB37-3540 (no encoders)
+// Host   : Raspberry Pi, line-based ASCII protocol (same as the Nano version, see docs/protocol.md)
+// Display: SSD1306 128x64 I2C status screen (optional, auto-detected)
+//
+// Arduino IDE, Tools:
+//   Board              : Generic STM32F1 series
+//   Board part number  : BluePill F103C8
+//   U(S)ART support    : Enabled (generic 'Serial')
+//   USB support        : CDC (generic 'Serial' supersede U(S)ART)  -> host over the board's micro-USB
+//                        or "None"                                -> host over USART1 (PA9 TX, PA10 RX)
+//   Upload method      : STM32CubeProgrammer (SWD)
+// Library: U8g2
+//
+// Pin map:
+//   PA6  TIM3_CH1  LEFT  RPWM        PB12  LEFT  R_EN + L_EN
+//   PA7  TIM3_CH2  LEFT  LPWM        PB13  RIGHT R_EN + L_EN
+//   PB0  TIM3_CH3  RIGHT RPWM        PA0   battery divider (ADC12_IN0)
+//   PB1  TIM3_CH4  RIGHT LPWM        PB6/PB7  I2C1 SCL/SDA (OLED)
+//   PC13 onboard LED (active low)
+//
+// Timer usage:
+//   TIM3 - PWM for both motors, 20 kHz, 3600 steps (all 4 channels latch together)
+//   TIM2 - 1 kHz control tick (ramp, failsafe, PWM update) in its interrupt
+//   SysTick - millis()
+// Consequences: no analogWrite() on PA6/PA7/PB0/PB1, do not reuse TIM2/TIM3.
+//
+// Differences from the Nano build visible to the host:
+//   - opening the port does not reset the MCU. Over USB CDC the firmware sends EV BOOT
+//     again every time the host asserts DTR (pyserial does this on open), so a client
+//     that waits for EV BOOT keeps working. Over USART1 EV BOOT is sent at power-up only.
+//   - B SCL reports the STM32 scale (mV per unit of ADC_bat/ADC_vrefint), not the Nano Q16 value.
+
+#include <Arduino.h>
+#include <Wire.h>
+#include <U8g2lib.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define FW_VERSION "0.3.0"
+
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
+
+static const uint32_t SERIAL_BAUD = 115200;      // USART1 only; ignored by USB CDC
+static const uint32_t PWM_FREQ_HZ = 20000;       // BTS7960 spec: up to 25 kHz
+static const uint32_t CONTROL_HZ  = 1000;        // control tick, 1 tick = 1 ms
+
+// PWM pins are PinName, not Arduino pin numbers: in the F103 pin map PA7, PB0 and PB1 are
+// listed first as TIM1_CH1N/CH2N/CH3N. With the plain number HardwareTimer::setMode() looks up
+// that TIM1 entry, sees a channel mismatch and calls Error_Handler() (endless loop in setup()).
+// The _ALT1 names select the TIM3 entries without AFIO remap.
+static const PinName  PIN_L_RPWM   = PA_6;       // TIM3_CH1
+static const PinName  PIN_L_LPWM   = PA_7_ALT1;  // TIM3_CH2
+static const PinName  PIN_R_RPWM   = PB_0_ALT1;  // TIM3_CH3
+static const PinName  PIN_R_LPWM   = PB_1_ALT1;  // TIM3_CH4
+static const uint32_t PIN_EN_LEFT  = PB12;
+static const uint32_t PIN_EN_RIGHT = PB13;
+static const uint32_t PIN_BAT      = PA0;
+static const uint32_t STATUS_LED_PIN = PC13;       // active low
+static const uint32_t OLED_SCL_PIN = PB6;
+static const uint32_t OLED_SDA_PIN = PB7;
+
+// Motors on a tank are mounted mirrored: flip one so that +speed means "forward" for both
+static const bool INVERT_LEFT  = false;
+static const bool INVERT_RIGHT = true;
+
+// Defaults (all can be changed at runtime via the protocol)
+static const uint16_t DEFAULT_ACCEL      = 2000;  // permille per second (0 -> 100% in 0.5 s)
+static const uint16_t DEFAULT_DECEL      = 3000;  // permille per second
+static const uint8_t  DEFAULT_MIN_DUTY   = 0;     // duty (0..255) for the smallest non-zero speed
+// Duty at 100%: limits average motor voltage. Pack is LiFePO4 4S (resting full ~13.4 V,
+// 14.6 V only while charging), motors are 12 V: 255 * 12 / 13.4 ~= 228
+static const uint8_t  DEFAULT_MAX_DUTY   = 228;
+static const uint16_t DEFAULT_TIMEOUT_MS = 500;   // failsafe: stop if host is silent this long (0 = off)
+
+static const int16_t SPEED_MAX = 1000;            // protocol speed range: -1000..+1000
+
+// Battery: BAT+ -- R1 --+-- R2 -- GND, midpoint to PA0 (+100 nF to GND).
+// PA0 is NOT 5 V tolerant: keep the pin below 3.3 V at the highest pack voltage.
+// 47k/10k: 14.6 V -> 2.56 V, full scale ~18.8 V. The old 150k/10k divider also works
+// (set R1 = 150000), just with ~3.5x coarser resolution.
+static const uint32_t BAT_R1          = 47000;    // ohm, 1 %
+static const uint32_t BAT_R2          = 10000;    // ohm, 1 %
+// VDDA is not trusted: every battery sample is divided by a VREFINT sample taken right after it.
+// F1 has no factory VREFINT calibration (datasheet: 1.16..1.24 V) -> calibrate with B CAL.
+static const uint32_t VREFINT_MV      = 1200;
+static const uint8_t  BAT_OVERSAMPLE  = 16;       // sample pairs per block
+static const uint32_t BAT_SAMPLE_US   = 1000;     // one pair every 1 ms -> block every 16 ms
+static const uint8_t  BAT_FILTER_SHIFT = 4;       // IIR alpha = 1/16 per block -> tau ~250 ms
+// mV = K * sum(bat) / sum(vref);  K = VREFINT_mV * (R1 + R2) / R2  (= 6840 for 47k/10k)
+static const uint16_t BAT_K_NOMINAL = (uint16_t)(VREFINT_MV * (BAT_R1 + BAT_R2) / BAT_R2);
+
+// 1 = keep the B CAL result in flash across resets, 0 = RAM only (B CAL / B RST still work,
+// but the value is lost at reset). Temporarily 0 while bringing up the board.
+#define BAT_CAL_IN_FLASH 0
+
+static const uint16_t EEPROM_MAGIC = 0x7B32;      // calibration record marker, differs from the Nano layout
+
+// OLED
+static const uint32_t OLED_FRAME_MS = 200;        // new frame every 200 ms, sent one row per loop pass
+static const uint32_t LINK_TIMEOUT_MS = 1000;     // "LINK" on screen if the host spoke within this time
+
+#if defined(USBCON) && defined(USBD_USE_CDC)
+#define HOST_USB_CDC 1
+#endif
+
+// ---------------------------------------------------------------------------
+// Interrupt lock (replacement for AVR ATOMIC_BLOCK)
+// ---------------------------------------------------------------------------
+
+class IrqLock {
+ public:
+  IrqLock() : primask_(__get_PRIMASK()) { __disable_irq(); }
+  ~IrqLock() { __set_PRIMASK(primask_); }
+ private:
+  uint32_t primask_;
+};
+
+// ---------------------------------------------------------------------------
+// Shared state (main loop <-> control tick ISR)
+// ---------------------------------------------------------------------------
+
+struct Motor {
+  volatile int16_t target;   // permille, written by main, read by ISR
+  volatile int32_t cur_q8;   // current speed, permille << 8 (Q8 fixed point)
+  bool invert;
+};
+
+static Motor motL = {0, 0, INVERT_LEFT};
+static Motor motR = {0, 0, INVERT_RIGHT};
+
+static volatile int32_t  accelStepQ8;     // Q8 permille per tick
+static volatile int32_t  decelStepQ8;
+static volatile uint32_t pwmPeriod;       // timer ticks per PWM period (ARR + 1)
+static volatile uint32_t minTicks;        // compare value for the smallest non-zero speed
+static volatile uint32_t maxTicks;        // compare value for 100 %
+static uint8_t minDuty = DEFAULT_MIN_DUTY;   // protocol values, 0..255
+static uint8_t maxDuty = DEFAULT_MAX_DUTY;
+
+static volatile uint32_t tickCount;       // free-running, 1 ms
+static volatile uint32_t lastCmdTick;     // tick of the last valid host command
+static volatile uint32_t timeoutTicks;    // 0 = failsafe disabled
+static volatile bool     failsafe;        // set by ISR when the host went silent
+
+static uint16_t cfgAccel   = DEFAULT_ACCEL;
+static uint16_t cfgDecel   = DEFAULT_DECEL;
+static uint16_t cfgTimeout = DEFAULT_TIMEOUT_MS;
+
+static HardwareTimer *pwmTimer;
+static HardwareTimer *tickTimer;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+// permille/s -> Q8 permille per 1 ms tick
+static int32_t rateToStepQ8(uint32_t rate) {
+  int32_t step = (int32_t)((rate * 256UL) / CONTROL_HZ);
+  return step < 1 ? 1 : step;
+}
+
+// Protocol duty 0..255 -> timer compare value; 255 gives a constant high output
+static uint32_t dutyToTicks(uint8_t duty, uint32_t period) {
+  return ((uint32_t)duty * period + 127) / 255;
+}
+
+// |speed| (0..1000) -> compare value (0 or minTicks..maxTicks)
+static inline uint32_t speedToTicks(uint32_t mag) {
+  if (mag == 0) return 0;
+  uint32_t lo = minTicks, hi = maxTicks;
+  return lo + (hi - lo) * mag / 1000;
+}
+
+// Write the compare registers for both motors (call from ISR or under IrqLock)
+static inline void applyOutputs() {
+  int32_t sl = motL.cur_q8 / 256;  // truncate toward zero
+  int32_t sr = motR.cur_q8 / 256;
+  if (motL.invert) sl = -sl;
+  if (motR.invert) sr = -sr;
+
+  uint32_t dl = speedToTicks(sl >= 0 ? sl : -sl);
+  uint32_t dr = speedToTicks(sr >= 0 ? sr : -sr);
+
+  // One half-bridge PWMs, the other is held low -> off-time = low-side brake (slow decay).
+  // CCR preload is on, so all four values latch together at the next update event.
+  if (sl >= 0) { TIM3->CCR1 = dl; TIM3->CCR2 = 0; } else { TIM3->CCR1 = 0; TIM3->CCR2 = dl; }
+  if (sr >= 0) { TIM3->CCR3 = dr; TIM3->CCR4 = 0; } else { TIM3->CCR3 = 0; TIM3->CCR4 = dr; }
+}
+
+// Linear (trapezoidal) ramp of one motor toward its target
+static inline void rampMotor(Motor &m, int32_t accel, int32_t decel) {
+  int32_t prev = m.cur_q8;
+  int32_t cur = prev;
+  int32_t tgt = (int32_t)m.target << 8;
+  if (cur == tgt) return;
+
+  // Moving toward zero (|speed| shrinks) uses decel, away from zero uses accel.
+  // A reversal (+500 -> -500) therefore decelerates to 0, then accelerates the other way.
+  bool towardZero = (cur > 0 && tgt < cur) || (cur < 0 && tgt > cur);
+  int32_t step = towardZero ? decel : accel;
+
+  if (cur < tgt) { cur += step; if (cur > tgt) cur = tgt; }
+  else           { cur -= step; if (cur < tgt) cur = tgt; }
+
+  // Do not overshoot zero with the decel step: stop exactly at 0 for one tick
+  if (towardZero && ((prev > 0 && cur < 0) || (prev < 0 && cur > 0))) cur = 0;
+
+  m.cur_q8 = cur;
+}
+
+// ---------------------------------------------------------------------------
+// Control tick (1 kHz, TIM2 update interrupt)
+// ---------------------------------------------------------------------------
+
+static void controlTick() {
+  uint32_t now = ++tickCount;
+
+  // Failsafe: host silent -> smooth stop with the decel ramp
+  if (timeoutTicks && !failsafe && (now - lastCmdTick) > timeoutTicks) {
+    failsafe = true;
+    motL.target = 0;
+    motR.target = 0;
+  }
+
+  int32_t a = accelStepQ8, d = decelStepQ8;
+  rampMotor(motL, a, d);
+  rampMotor(motR, a, d);
+  applyOutputs();
+}
+
+// ---------------------------------------------------------------------------
+// Hardware setup
+// ---------------------------------------------------------------------------
+
+static void setDutyLimits(uint8_t lo, uint8_t hi) {
+  uint32_t p = pwmPeriod;
+  uint32_t tlo = dutyToTicks(lo, p), thi = dutyToTicks(hi, p);
+  IrqLock lock;
+  minDuty = lo; maxDuty = hi;
+  minTicks = tlo; maxTicks = thi;
+}
+
+static void setupPwm() {
+  pwmTimer = new HardwareTimer(TIM3);
+  pwmTimer->setMode(1, TIMER_OUTPUT_COMPARE_PWM1, PIN_L_RPWM);
+  pwmTimer->setMode(2, TIMER_OUTPUT_COMPARE_PWM1, PIN_L_LPWM);
+  pwmTimer->setMode(3, TIMER_OUTPUT_COMPARE_PWM1, PIN_R_RPWM);
+  pwmTimer->setMode(4, TIMER_OUTPUT_COMPARE_PWM1, PIN_R_LPWM);
+  pwmTimer->setOverflow(PWM_FREQ_HZ, HERTZ_FORMAT);   // 72 MHz / 20 kHz -> ARR = 3599
+  for (uint32_t ch = 1; ch <= 4; ch++) pwmTimer->setCaptureCompare(ch, 0, TICK_COMPARE_FORMAT);
+  pwmTimer->resume();
+
+  // Make sure compare and auto-reload preload are on: values written in the ISR
+  // take effect together at the next PWM period, no half-updated reversal.
+  TIM3->CCMR1 |= TIM_CCMR1_OC1PE | TIM_CCMR1_OC2PE;
+  TIM3->CCMR2 |= TIM_CCMR2_OC3PE | TIM_CCMR2_OC4PE;
+  TIM3->CR1   |= TIM_CR1_ARPE;
+
+  pwmPeriod = TIM3->ARR + 1;
+  setDutyLimits(DEFAULT_MIN_DUTY, DEFAULT_MAX_DUTY);
+}
+
+static void setupControlTick() {
+  tickTimer = new HardwareTimer(TIM2);
+  tickTimer->setOverflow(CONTROL_HZ, HERTZ_FORMAT);
+  tickTimer->attachInterrupt(controlTick);
+  tickTimer->resume();
+}
+
+// ---------------------------------------------------------------------------
+// Battery voltage (paired BAT/VREFINT samples, rate-limited, polled from loop)
+// ---------------------------------------------------------------------------
+
+struct BatCal {
+  uint16_t magic;
+  uint16_t k;      // mV per unit of sum(bat)/sum(vref)
+  uint16_t kInv;   // ~k, integrity check
+};
+
+static uint16_t batK = BAT_K_NOMINAL;
+static uint32_t adcSumBat, adcSumRef;
+static uint8_t  adcCount;
+static uint8_t  adcDiscardBlocks = 3;   // let the divider capacitor and VREFINT settle
+static uint32_t adcLastUs;
+static int32_t  batFiltQ4;             // filtered mV << 4
+static uint16_t batLastBlockMv;        // last unfiltered block, mV
+static bool     batValid;
+
+static bool batKInRange(uint32_t k) {
+  return k > BAT_K_NOMINAL * 3UL / 4 && k < BAT_K_NOMINAL * 5UL / 4;
+}
+
+// Calibration lives in the last 1 KB page of the flash the chip actually has.
+// The EEPROM library is NOT used on purpose: for BLUEPILL_F103C8 it takes the flash end
+// from the CMSIS header (FLASH_BANK1_END = 0x0801FFFF, i.e. 128 KB) and reads 0x0801FC00.
+// On chips with real 64 KB (many clones) that read is a bus fault -> HardFault in setup():
+// no USB CDC port, blank OLED.
+static const uint32_t CAL_PAGE_SIZE = 1024;      // F103 low/medium density page size
+
+extern uint32_t _sidata, _sdata, _edata;         // linker script symbols
+
+// Address of the calibration page, or 0 if there is no safe page to use
+static uint32_t calPageAddr() {
+  uint32_t kb = *(const volatile uint16_t *)FLASHSIZE_BASE;   // flash size register, KB
+  if (kb < 32 || kb > 512) kb = 64;                            // unreadable/odd value: assume 64 KB
+  uint32_t page = FLASH_BASE + kb * 1024UL - CAL_PAGE_SIZE;
+  // Never touch the program image (code + initialised data copied to RAM at boot)
+  uint32_t imageEnd = (uint32_t)&_sidata + ((uint32_t)&_edata - (uint32_t)&_sdata);
+  return page >= imageEnd ? page : 0;
+}
+
+static void loadBatCal() {
+  batK = BAT_K_NOMINAL;
+#if !BAT_CAL_IN_FLASH
+  return;
+#endif
+  uint32_t addr = calPageAddr();
+  if (!addr) return;
+  BatCal c;
+  memcpy(&c, (const void *)addr, sizeof(c));
+  if (c.magic == EEPROM_MAGIC && (uint16_t)~c.k == c.kInv && batKInRange(c.k)) batK = c.k;
+}
+
+// One page erase + 3 half-word writes (~20-40 ms). The CPU stalls while the flash is busy,
+// the control tick is delayed; PWM keeps running in hardware with the last values.
+static bool saveBatCal() {
+#if !BAT_CAL_IN_FLASH
+  return true;   // RAM only
+#endif
+  uint32_t addr = calPageAddr();
+  if (!addr) return false;
+  BatCal c = {EEPROM_MAGIC, batK, (uint16_t)~batK};
+  const uint16_t *w = reinterpret_cast<const uint16_t *>(&c);
+
+  FLASH_EraseInitTypeDef erase = {};
+  erase.TypeErase   = FLASH_TYPEERASE_PAGES;
+  erase.Banks       = FLASH_BANK_1;
+  erase.PageAddress = addr;
+  erase.NbPages     = 1;
+  uint32_t pageErr = 0;
+
+  bool ok = HAL_FLASH_Unlock() == HAL_OK;
+  if (ok) ok = HAL_FLASHEx_Erase(&erase, &pageErr) == HAL_OK;
+  for (uint32_t i = 0; ok && i < sizeof(c) / 2; i++) {
+    ok = HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, addr + i * 2, w[i]) == HAL_OK;
+  }
+  HAL_FLASH_Lock();
+  return ok;
+}
+
+static void setupAdc() {
+  analogReadResolution(12);
+  pinMode(PIN_BAT, INPUT_ANALOG);
+}
+
+static void batteryBlockDone(uint32_t sumBat, uint32_t sumRef) {
+  if (adcDiscardBlocks) { adcDiscardBlocks--; return; }
+  if (sumRef == 0) return;
+  uint16_t mv = (uint16_t)(((uint64_t)sumBat * batK + sumRef / 2) / sumRef);
+  batLastBlockMv = mv;
+  int32_t sample = (int32_t)mv << 4;
+  if (!batValid) {
+    batFiltQ4 = sample;
+    batValid = true;
+  } else {
+    batFiltQ4 += (sample - batFiltQ4) >> BAT_FILTER_SHIFT;
+  }
+}
+
+// Call often from loop(): takes one BAT + VREFINT pair every BAT_SAMPLE_US.
+// STM32duino analogRead() re-initialises the ADC each call (~0.1 ms per pair, blocking),
+// which is why the rate is limited. The control loop runs in the TIM2 interrupt and is unaffected.
+static void pollBattery() {
+  uint32_t now = micros();
+  if (now - adcLastUs < BAT_SAMPLE_US) return;
+  adcLastUs = now;
+
+  adcSumBat += analogRead(PIN_BAT);
+  adcSumRef += analogRead(AVREF);
+  if (++adcCount >= BAT_OVERSAMPLE) {
+    batteryBlockDone(adcSumBat, adcSumRef);
+    adcSumBat = 0;
+    adcSumRef = 0;
+    adcCount = 0;
+  }
+}
+
+static uint16_t batteryMv() {
+  return (uint16_t)((batFiltQ4 + 8) >> 4);
+}
+
+// ---------------------------------------------------------------------------
+// Protocol
+// ---------------------------------------------------------------------------
+
+static const uint8_t CMD_LINE_MAX = 40;
+
+static void reply(const char *s) { Serial.println(s); }
+
+static void sendBoot() { Serial.println("EV BOOT tank_fw " FW_VERSION); }
+
+// Parse one signed integer, advancing p. Returns false if no number is present.
+static bool parseLong(char *&p, long &out) {
+  while (*p == ' ' || *p == '\t') p++;
+  char *end;
+  out = strtol(p, &end, 10);
+  if (end == p) return false;
+  p = end;
+  return true;
+}
+
+// True if only whitespace remains
+static bool atEnd(char *p) {
+  while (*p == ' ' || *p == '\t') p++;
+  return *p == '\0';
+}
+
+// Match a keyword (followed by space or end), advancing p on success
+static bool parseWord(char *&p, const char *word) {
+  while (*p == ' ' || *p == '\t') p++;
+  size_t n = strlen(word);
+  if (strncmp(p, word, n) != 0) return false;
+  if (p[n] != '\0' && p[n] != ' ' && p[n] != '\t') return false;
+  p += n;
+  return true;
+}
+
+static void handleBattery(char *p) {
+  if (atEnd(p)) {                        // B -> BAT <filtered_mV> <last_block_mV>
+    if (!batValid) { reply("ERR NODATA"); return; }
+    Serial.print("BAT ");
+    Serial.print(batteryMv()); Serial.print(' ');
+    Serial.println(batLastBlockMv);
+    return;
+  }
+
+  long mv;
+  if (parseWord(p, "CAL")) {             // B CAL <actual_mV> : calibrate against a multimeter
+    if (!parseLong(p, mv) || !atEnd(p)) { reply("ERR ARGS"); return; }
+    if (mv < 5000 || mv > 20000) { reply("ERR RANGE"); return; }
+    if (!batValid) { reply("ERR NODATA"); return; }
+    uint16_t measured = batteryMv();
+    if (measured < 1000) { reply("ERR NODATA"); return; }   // divider not connected
+    uint32_t newK = (uint32_t)batK * (uint32_t)mv / measured;
+    if (!batKInRange(newK)) {
+      reply("ERR RANGE");                // >25 % off nominal: wiring/divider problem, not calibration
+      return;
+    }
+    batK = (uint16_t)newK;
+    batFiltQ4 = (int32_t)mv << 4;        // re-seed filter in the new scale
+    reply(saveBatCal() ? "OK" : "ERR FLASH");
+    return;
+  }
+
+  if (parseWord(p, "RST")) {             // B RST : back to nominal (computed from R1/R2/VREFINT)
+    if (!atEnd(p)) { reply("ERR ARGS"); return; }
+    batK = BAT_K_NOMINAL;
+    batValid = false;
+    reply(saveBatCal() ? "OK" : "ERR FLASH");
+    return;
+  }
+
+  if (parseWord(p, "SCL")) {             // B SCL : current and nominal K, for diagnostics
+    if (!atEnd(p)) { reply("ERR ARGS"); return; }
+    Serial.print("BSCL ");
+    Serial.print(batK); Serial.print(' ');
+    Serial.println(BAT_K_NOMINAL);
+    return;
+  }
+
+  reply("ERR ARGS");
+}
+
+static void touchHost() {
+  IrqLock lock;
+  lastCmdTick = tickCount;
+}
+
+static void sendStatus() {
+  int16_t tl, tr; int32_t cl, cr; bool fs;
+  {
+    IrqLock lock;
+    tl = motL.target; tr = motR.target;
+    cl = motL.cur_q8; cr = motR.cur_q8;
+    fs = failsafe;
+  }
+  Serial.print("ST ");
+  Serial.print(tl); Serial.print(' ');
+  Serial.print(tr); Serial.print(' ');
+  Serial.print((int)(cl / 256)); Serial.print(' ');
+  Serial.print((int)(cr / 256)); Serial.print(' ');
+  Serial.println(fs ? 1 : 0);
+}
+
+static void sendConfig() {
+  Serial.print("CFG ");
+  Serial.print(cfgAccel);   Serial.print(' ');
+  Serial.print(cfgDecel);   Serial.print(' ');
+  Serial.print(minDuty);    Serial.print(' ');
+  Serial.print(maxDuty);    Serial.print(' ');
+  Serial.println(cfgTimeout);
+}
+
+static void handleLine(char *line) {
+  char cmd = line[0];
+  char *p = line + 1;
+  long a, b;
+
+  switch (cmd) {
+    case 'M': {  // M <left> <right> : ramped target speeds, -1000..1000
+      if (!parseLong(p, a) || !parseLong(p, b) || !atEnd(p)) { reply("ERR ARGS"); return; }
+      if (a < -SPEED_MAX || a > SPEED_MAX || b < -SPEED_MAX || b > SPEED_MAX) { reply("ERR RANGE"); return; }
+      {
+        IrqLock lock;
+        motL.target = (int16_t)a;
+        motR.target = (int16_t)b;
+        failsafe = false;
+      }
+      touchHost();
+      reply("OK");
+      return;
+    }
+
+    case 'S':  // smooth stop
+      if (!atEnd(p)) { reply("ERR ARGS"); return; }
+      {
+        IrqLock lock;
+        motL.target = 0; motR.target = 0;
+      }
+      touchHost();
+      reply("OK");
+      return;
+
+    case 'X':  // emergency stop: zero speed immediately, both motors braked
+      if (!atEnd(p)) { reply("ERR ARGS"); return; }
+      {
+        IrqLock lock;
+        motL.target = 0; motR.target = 0;
+        motL.cur_q8 = 0; motR.cur_q8 = 0;
+        applyOutputs();
+      }
+      touchHost();
+      reply("OK");
+      return;
+
+    case 'A': {  // A <accel> <decel> : permille per second, 1..20000
+      if (!parseLong(p, a) || !parseLong(p, b) || !atEnd(p)) { reply("ERR ARGS"); return; }
+      if (a < 1 || a > 20000 || b < 1 || b > 20000) { reply("ERR RANGE"); return; }
+      cfgAccel = (uint16_t)a; cfgDecel = (uint16_t)b;
+      int32_t sa = rateToStepQ8(cfgAccel), sd = rateToStepQ8(cfgDecel);
+      {
+        IrqLock lock;
+        accelStepQ8 = sa; decelStepQ8 = sd;
+      }
+      touchHost();
+      reply("OK");
+      return;
+    }
+
+    case 'D': {  // D <min> <max> : duty limits 0..255, min < max
+      if (!parseLong(p, a) || !parseLong(p, b) || !atEnd(p)) { reply("ERR ARGS"); return; }
+      if (a < 0 || b > 255 || a >= b) { reply("ERR RANGE"); return; }
+      setDutyLimits((uint8_t)a, (uint8_t)b);
+      touchHost();
+      reply("OK");
+      return;
+    }
+
+    case 'T': {  // T <ms> : failsafe timeout, 0 = off, else 50..30000
+      if (!parseLong(p, a) || !atEnd(p)) { reply("ERR ARGS"); return; }
+      if (a != 0 && (a < 50 || a > 30000)) { reply("ERR RANGE"); return; }
+      cfgTimeout = (uint16_t)a;
+      uint32_t t = (uint32_t)cfgTimeout * CONTROL_HZ / 1000;
+      {
+        IrqLock lock;
+        timeoutTicks = t;
+        lastCmdTick = tickCount;
+      }
+      reply("OK");
+      return;
+    }
+
+    case 'Q':  // status
+      if (!atEnd(p)) { reply("ERR ARGS"); return; }
+      touchHost();
+      sendStatus();
+      return;
+
+    case 'C':  // config
+      if (!atEnd(p)) { reply("ERR ARGS"); return; }
+      touchHost();
+      sendConfig();
+      return;
+
+    case 'P':  // ping / keepalive
+      if (!atEnd(p)) { reply("ERR ARGS"); return; }
+      touchHost();
+      reply("PONG");
+      return;
+
+    case 'B':  // battery: B | B CAL <mV> | B RST | B SCL
+      touchHost();
+      handleBattery(p);
+      return;
+
+    case 'V':
+      if (!atEnd(p)) { reply("ERR ARGS"); return; }
+      touchHost();
+      reply("VER tank_fw " FW_VERSION);
+      return;
+
+    default:
+      reply("ERR CMD");
+      return;
+  }
+}
+
+static void pollSerial() {
+  static char buf[CMD_LINE_MAX];
+  static uint8_t len = 0;
+  static bool overflow = false;
+
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      if (overflow)      reply("ERR LEN");
+      else if (len > 0) { buf[len] = '\0'; handleLine(buf); }
+      len = 0;
+      overflow = false;
+      continue;
+    }
+    if (len < CMD_LINE_MAX - 1) buf[len++] = c;
+    else overflow = true;
+  }
+}
+
+// Over USB CDC the MCU is not reset when the host opens the port: announce ourselves
+// on every DTR rising edge instead, so a client waiting for EV BOOT still works.
+static void pollHostConnect() {
+#ifdef HOST_USB_CDC
+  static bool prevDtr = false;
+  bool dtr = SerialUSB.dtr();
+  if (dtr && !prevDtr) {
+    touchHost();
+    sendBoot();
+  }
+  prevDtr = dtr;
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// OLED status screen
+// ---------------------------------------------------------------------------
+
+static U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE);
+static bool    oledPresent;
+static uint8_t oledRow = 8;            // next tile row to send, 8 = frame complete
+static uint32_t oledFrameMs;
+
+static bool i2cProbe(uint8_t addr) {
+  Wire.beginTransmission(addr);
+  return Wire.endTransmission() == 0;
+}
+
+static void setupOled() {
+  Wire.setSCL(OLED_SCL_PIN);
+  Wire.setSDA(OLED_SDA_PIN);
+  Wire.begin();
+  uint8_t addr = 0;
+  if (i2cProbe(0x3C))      addr = 0x3C;
+  else if (i2cProbe(0x3D)) addr = 0x3D;
+  if (!addr) return;
+
+  oled.setI2CAddress(addr << 1);       // U8g2 expects the 8-bit address
+  oled.setBusClock(400000);
+  oled.begin();
+  oledPresent = true;
+}
+
+// Horizontal speed bar: filled from the center for the current speed, tick for the target
+static void drawBar(int y, const char *label, int cur, int tgt) {
+  const int x0 = 9, w = 119, h = 9, cx = x0 + w / 2, half = w / 2 - 1;
+  oled.drawStr(0, y + 8, label);
+  oled.drawFrame(x0, y, w, h);
+  int len = cur * half / SPEED_MAX;
+  if (len > 0)      oled.drawBox(cx, y + 2, len, h - 4);
+  else if (len < 0) oled.drawBox(cx + len, y + 2, -len, h - 4);
+  oled.drawVLine(cx, y - 1, h + 2);                          // zero mark
+  int tx = cx + tgt * half / SPEED_MAX;
+  oled.drawBox(tx - 1, y - 3, 3, 3);                         // target marker above the bar
+}
+
+static void drawStatus() {
+  int16_t tl, tr; int32_t cl, cr; bool fs; uint32_t sinceCmd;
+  {
+    IrqLock lock;
+    tl = motL.target; tr = motR.target;
+    cl = motL.cur_q8 / 256; cr = motR.cur_q8 / 256;
+    fs = failsafe;
+    sinceCmd = tickCount - lastCmdTick;
+  }
+  char s[24];
+
+  oled.clearBuffer();
+  oled.setFont(u8g2_font_6x10_tf);
+  oled.drawStr(0, 8, "tank_fw " FW_VERSION);
+  const char *link = fs ? "FAILSAFE" : (sinceCmd < LINK_TIMEOUT_MS ? "LINK" : "NO HOST");
+  oled.drawStr(128 - oled.getStrWidth(link), 8, link);
+  oled.drawHLine(0, 10, 128);
+
+  // Battery, big
+  oled.setFont(u8g2_font_logisoso16_tr);
+  if (batValid) {
+    unsigned cv = (batteryMv() + 5) / 10;   // centivolts, rounded
+    snprintf(s, sizeof(s), "%u.%02uV", cv / 100, cv % 100);
+  } else {
+    snprintf(s, sizeof(s), "--.--V");
+  }
+  oled.drawStr(0, 31, s);
+
+  // Current speeds, small, right of the voltage
+  oled.setFont(u8g2_font_6x10_tf);
+  snprintf(s, sizeof(s), "L%+5d", (int)cl);
+  oled.drawStr(128 - oled.getStrWidth(s), 20, s);
+  snprintf(s, sizeof(s), "R%+5d", (int)cr);
+  oled.drawStr(128 - oled.getStrWidth(s), 31, s);
+
+  drawBar(39, "L", (int)cl, tl);
+  drawBar(54, "R", (int)cr, tr);
+}
+
+// Draw a frame every OLED_FRAME_MS, then send it one 8-pixel row per call (~3 ms each)
+// so loop() never blocks for the ~25 ms a full-frame transfer takes.
+static void pollOled() {
+  if (!oledPresent) return;
+  uint32_t now = millis();
+  if (oledRow >= 8) {
+    if (now - oledFrameMs < OLED_FRAME_MS) return;
+    oledFrameMs = now;
+    drawStatus();
+    oledRow = 0;
+  }
+  oled.updateDisplayArea(0, oledRow, 16, 1);
+  oledRow++;
+}
+
+// ---------------------------------------------------------------------------
+// Status LED: short blink per second when OK, fast blink in failsafe
+// ---------------------------------------------------------------------------
+
+static void pollLed() {
+  uint32_t now = millis();
+  bool on = failsafe ? ((now / 100) & 1) : ((now % 1000) < 50);
+  digitalWrite(STATUS_LED_PIN, on ? LOW : HIGH);
+}
+
+// ---------------------------------------------------------------------------
+// Fault indication: LED on PC13 lit steadily = HardFault (bad memory access, etc.).
+// Plain register access, works without USB/OLED. (Error_Handler() cannot be hooked the
+// same way: release builds define it as an inline endless loop via -DNDEBUG.)
+// ---------------------------------------------------------------------------
+
+static void faultLedInit() {
+  RCC->APB2ENR |= RCC_APB2ENR_IOPCEN;
+  GPIOC->CRH = (GPIOC->CRH & ~(0xFUL << 20)) | (0x2UL << 20);   // PC13 push-pull output, 2 MHz
+}
+
+extern "C" void HardFault_Handler(void) {
+  faultLedInit();
+  GPIOC->BRR = GPIO_BRR_BR13;    // active low -> on
+  for (;;) {}
+}
+
+// ---------------------------------------------------------------------------
+
+void setup() {
+  // Drivers disabled while timers are being configured
+  pinMode(PIN_EN_LEFT, OUTPUT);
+  pinMode(PIN_EN_RIGHT, OUTPUT);
+  digitalWrite(PIN_EN_LEFT, LOW);
+  digitalWrite(PIN_EN_RIGHT, LOW);
+  pinMode(STATUS_LED_PIN, OUTPUT);
+  digitalWrite(STATUS_LED_PIN, HIGH);
+
+  accelStepQ8  = rateToStepQ8(DEFAULT_ACCEL);
+  decelStepQ8  = rateToStepQ8(DEFAULT_DECEL);
+  timeoutTicks = (uint32_t)DEFAULT_TIMEOUT_MS * CONTROL_HZ / 1000;
+
+  setupPwm();
+  loadBatCal();
+  setupAdc();
+  setupControlTick();
+
+  // Enable both half-bridges; with 0% duty both low-sides are on -> motors braked
+  digitalWrite(PIN_EN_LEFT, HIGH);
+  digitalWrite(PIN_EN_RIGHT, HIGH);
+
+  Serial.begin(SERIAL_BAUD);
+  setupOled();
+  touchHost();
+  sendBoot();
+}
+
+void loop() {
+  pollHostConnect();
+  pollSerial();
+  pollBattery();
+  pollOled();
+  pollLed();
+
+  // Report failsafe transitions (the ISR only sets the flag)
+  static bool fsReported = false;
+  bool fs = failsafe;
+  if (fs && !fsReported) reply("EV FAILSAFE");
+  fsReported = fs;
+}

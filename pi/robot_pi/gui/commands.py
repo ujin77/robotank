@@ -99,6 +99,9 @@ COMMANDS: tuple[CommandSpec, ...] = (
     ),
     CommandSpec("B RST", "Скинути калібровку", "OK"),
     CommandSpec("B SCL", "Коефіцієнт калібровки", "BSCL <scale> <nominal>"),
+    CommandSpec("W", "Зберегти A/D/T у FRAM", "OK"),
+    CommandSpec("W RST", "A/D/T типові + зберегти", "OK"),
+    CommandSpec("F", "Стан FRAM", "FRAM <present> <valid>"),
     CommandSpec("P", "Ping / keepalive", "PONG"),
     CommandSpec("V", "Версія прошивки", "VER tank_fw x.y.z"),
 )
@@ -209,7 +212,7 @@ def self_test(send: Send) -> Iterator[CheckResult]:
     """Exercise every command without moving the tank or changing its settings.
 
     Setters (A, D, T) are sent with the values read back from C, so the
-    configuration is unchanged. B CAL / B RST are skipped: they write EEPROM.
+    configuration is unchanged. B CAL / B RST / W are skipped: they write FRAM.
     """
     yield _run(send, "P", "PONG", lambda r: r == "PONG")
     yield _run(send, "V", "VER tank_fw x.y.z", lambda r: r.startswith("VER tank_fw "))
@@ -231,6 +234,7 @@ def self_test(send: Send) -> Iterator[CheckResult]:
         lambda r: parse_fields(r, "BAT", 2) is not None or r == "ERR NODATA",
     )
     yield _run(send, "B SCL", "BSCL ×2", lambda r: parse_fields(r, "BSCL", 2) is not None)
+    yield _run(send, "F", "FRAM ×2", lambda r: parse_fields(r, "FRAM", 2) is not None)
     yield _run(send, "M 0 0", "OK", lambda r: r == "OK")
     yield _run(send, "S", "OK", lambda r: r == "OK")
     yield _run(send, "X", "OK", lambda r: r == "OK")

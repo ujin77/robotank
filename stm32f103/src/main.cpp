@@ -4,6 +4,7 @@
 // Host   : Raspberry Pi over USART1 (PA9 TX, PA10 RX), 115200 8N1,
 //          line-based ASCII protocol (see docs/protocol.md). The board's USB is not used.
 // Display: SSD1306 128x64 I2C status screen (optional, auto-detected)
+// Storage: MB85RC256V I2C FRAM (32 KB, addr 0x50) on the same bus: calibration + settings
 //
 // Arduino IDE, Tools:
 //   Board              : Generic STM32F1 series
@@ -17,7 +18,7 @@
 //   PA6  TIM3_CH1  LEFT  RPWM        PB12  LEFT  R_EN + L_EN
 //   PA7  TIM3_CH2  LEFT  LPWM        PB13  RIGHT R_EN + L_EN
 //   PB0  TIM3_CH3  RIGHT RPWM        PA0   battery divider (ADC12_IN0)
-//   PB1  TIM3_CH4  RIGHT LPWM        PB6/PB7  I2C1 SCL/SDA (OLED)
+//   PB1  TIM3_CH4  RIGHT LPWM        PB6/PB7  I2C1 SCL/SDA (OLED, FRAM)
 //   PC13 onboard LED (active low)    PA9/PA10 USART1 TX/RX (host)
 //
 // Timer usage:
@@ -30,6 +31,7 @@
 //   - opening the port does not reset the MCU and EV BOOT is sent at power-up only:
 //     the host checks the link with V instead of waiting for EV BOOT.
 //   - B SCL reports mV per unit of ADC_bat/ADC_vrefint.
+//   - EV NOFRAM follows EV BOOT when the FRAM does not answer; F reports the storage state.
 
 #include <Arduino.h>
 #include <Wire.h>
@@ -37,7 +39,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define FW_VERSION "0.3.0"
+#define FW_VERSION "0.4.0"
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -59,8 +61,8 @@ static const uint32_t PIN_EN_LEFT  = PB12;
 static const uint32_t PIN_EN_RIGHT = PB13;
 static const uint32_t PIN_BAT      = PA0;
 static const uint32_t STATUS_LED_PIN = PC13;       // active low
-static const uint32_t OLED_SCL_PIN = PB6;
-static const uint32_t OLED_SDA_PIN = PB7;
+static const uint32_t I2C_SCL_PIN  = PB6;         // I2C1: OLED + FRAM
+static const uint32_t I2C_SDA_PIN  = PB7;
 
 // Motors on a tank are mounted mirrored: flip one so that +speed means "forward" for both
 static const bool INVERT_LEFT  = false;
@@ -92,11 +94,9 @@ static const uint8_t  BAT_FILTER_SHIFT = 4;       // IIR alpha = 1/16 per block 
 // mV = K * sum(bat) / sum(vref);  K = VREFINT_mV * (R1 + R2) / R2  (= 6840 for 47k/10k)
 static const uint16_t BAT_K_NOMINAL = (uint16_t)(VREFINT_MV * (BAT_R1 + BAT_R2) / BAT_R2);
 
-// 1 = keep the B CAL result in flash across resets, 0 = RAM only (B CAL / B RST still work,
-// but the value is lost at reset). Temporarily 0 while bringing up the board.
-#define BAT_CAL_IN_FLASH 0
-
-static const uint16_t EEPROM_MAGIC = 0x7B32;      // calibration record marker
+// FRAM (MB85RC256V): 7-bit address 0x50 + A2..A0 straps. The settings record lives at FRAM_REC_ADDR.
+static const uint8_t  FRAM_I2C_ADDR = 0x50;
+static const uint16_t FRAM_REC_ADDR = 0x0000;
 
 // OLED
 static const uint32_t OLED_FRAME_MS = 200;        // new frame every 200 ms, sent one row per loop pass
@@ -274,12 +274,6 @@ static void setupControlTick() {
 // Battery voltage (paired BAT/VREFINT samples, rate-limited, polled from loop)
 // ---------------------------------------------------------------------------
 
-struct BatCal {
-  uint16_t magic;
-  uint16_t k;      // mV per unit of sum(bat)/sum(vref)
-  uint16_t kInv;   // ~k, integrity check
-};
-
 static uint16_t batK = BAT_K_NOMINAL;
 static uint32_t adcSumBat, adcSumRef;
 static uint8_t  adcCount;
@@ -291,64 +285,6 @@ static bool     batValid;
 
 static bool batKInRange(uint32_t k) {
   return k > BAT_K_NOMINAL * 3UL / 4 && k < BAT_K_NOMINAL * 5UL / 4;
-}
-
-// Calibration lives in the last 1 KB page of the flash the chip actually has.
-// The EEPROM library is NOT used on purpose: for BLUEPILL_F103C8 it takes the flash end
-// from the CMSIS header (FLASH_BANK1_END = 0x0801FFFF, i.e. 128 KB) and reads 0x0801FC00.
-// On chips with real 64 KB (many clones) that read is a bus fault -> HardFault in setup():
-// no answer on the serial port, blank OLED.
-static const uint32_t CAL_PAGE_SIZE = 1024;      // F103 low/medium density page size
-
-extern uint32_t _sidata, _sdata, _edata;         // linker script symbols
-
-// Address of the calibration page, or 0 if there is no safe page to use
-static uint32_t calPageAddr() {
-  uint32_t kb = *(const volatile uint16_t *)FLASHSIZE_BASE;   // flash size register, KB
-  if (kb < 32 || kb > 512) kb = 64;                            // unreadable/odd value: assume 64 KB
-  uint32_t page = FLASH_BASE + kb * 1024UL - CAL_PAGE_SIZE;
-  // Never touch the program image (code + initialised data copied to RAM at boot)
-  uint32_t imageEnd = (uint32_t)&_sidata + ((uint32_t)&_edata - (uint32_t)&_sdata);
-  return page >= imageEnd ? page : 0;
-}
-
-static void loadBatCal() {
-  batK = BAT_K_NOMINAL;
-#if !BAT_CAL_IN_FLASH
-  return;
-#endif
-  uint32_t addr = calPageAddr();
-  if (!addr) return;
-  BatCal c;
-  memcpy(&c, (const void *)addr, sizeof(c));
-  if (c.magic == EEPROM_MAGIC && (uint16_t)~c.k == c.kInv && batKInRange(c.k)) batK = c.k;
-}
-
-// One page erase + 3 half-word writes (~20-40 ms). The CPU stalls while the flash is busy,
-// the control tick is delayed; PWM keeps running in hardware with the last values.
-static bool saveBatCal() {
-#if !BAT_CAL_IN_FLASH
-  return true;   // RAM only
-#endif
-  uint32_t addr = calPageAddr();
-  if (!addr) return false;
-  BatCal c = {EEPROM_MAGIC, batK, (uint16_t)~batK};
-  const uint16_t *w = reinterpret_cast<const uint16_t *>(&c);
-
-  FLASH_EraseInitTypeDef erase = {};
-  erase.TypeErase   = FLASH_TYPEERASE_PAGES;
-  erase.Banks       = FLASH_BANK_1;
-  erase.PageAddress = addr;
-  erase.NbPages     = 1;
-  uint32_t pageErr = 0;
-
-  bool ok = HAL_FLASH_Unlock() == HAL_OK;
-  if (ok) ok = HAL_FLASHEx_Erase(&erase, &pageErr) == HAL_OK;
-  for (uint32_t i = 0; ok && i < sizeof(c) / 2; i++) {
-    ok = HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, addr + i * 2, w[i]) == HAL_OK;
-  }
-  HAL_FLASH_Lock();
-  return ok;
 }
 
 static void setupAdc() {
@@ -390,6 +326,130 @@ static void pollBattery() {
 
 static uint16_t batteryMv() {
   return (uint16_t)((batFiltQ4 + 8) >> 4);
+}
+
+// ---------------------------------------------------------------------------
+// Persistent settings: MB85RC256V FRAM on I2C1
+// ---------------------------------------------------------------------------
+// FRAM writes complete at bus speed: no page buffer, no write delay, no wear to manage.
+// One record at FRAM_REC_ADDR: magic + version + size + fields + CRC-16. Anything that does not
+// validate (blank chip, older layout, torn write) is ignored and the compiled-in defaults are used.
+// All accesses happen from loop()/setup(), the same context as the OLED, so the bus needs no lock.
+
+static const uint32_t SETTINGS_MAGIC   = 0x454C4157;   // bytes "WALE" in FRAM (little endian)
+static const uint8_t  SETTINGS_VERSION = 1;
+
+struct __attribute__((packed)) Settings {
+  uint32_t magic;
+  uint8_t  version;
+  uint8_t  size;        // sizeof(Settings), guards against layout changes without a version bump
+  uint16_t batK;        // battery scale, mV per unit of sum(bat)/sum(vref)
+  uint16_t accel;       // A, permille per second
+  uint16_t decel;
+  uint8_t  minDuty;     // D, 0..255
+  uint8_t  maxDuty;
+  uint16_t timeoutMs;   // T, 0 = failsafe off
+  uint16_t crc;         // CRC-16/CCITT-FALSE over all bytes above
+};
+// Wire's TX buffer is 32 bytes: 2 address bytes + record must fit in one transaction
+static_assert(sizeof(Settings) + 2 <= 32, "settings record too large for one I2C write");
+
+static Settings stored;           // what is (or should be) in FRAM
+static bool framPresent;          // chip acknowledged its address
+static bool recordValid;          // FRAM holds a valid record (read at boot or written since)
+
+static uint16_t crc16(const uint8_t *d, size_t n) {
+  uint16_t crc = 0xFFFF;
+  while (n--) {
+    crc ^= (uint16_t)(*d++) << 8;
+    for (uint8_t i = 0; i < 8; i++) crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+  }
+  return crc;
+}
+
+static uint16_t settingsCrc(const Settings &st) {
+  return crc16(reinterpret_cast<const uint8_t *>(&st), offsetof(Settings, crc));
+}
+
+static bool i2cProbe(uint8_t addr) {
+  Wire.beginTransmission(addr);
+  return Wire.endTransmission() == 0;
+}
+
+static bool framRead(uint16_t mem, uint8_t *buf, uint8_t n) {
+  Wire.beginTransmission(FRAM_I2C_ADDR);
+  Wire.write((uint8_t)(mem >> 8));
+  Wire.write((uint8_t)mem);
+  if (Wire.endTransmission(false) != 0) return false;      // repeated start
+  if (Wire.requestFrom(FRAM_I2C_ADDR, n) != n) return false;
+  for (uint8_t i = 0; i < n; i++) buf[i] = (uint8_t)Wire.read();
+  return true;
+}
+
+static bool framWrite(uint16_t mem, const uint8_t *buf, uint8_t n) {
+  Wire.beginTransmission(FRAM_I2C_ADDR);
+  Wire.write((uint8_t)(mem >> 8));
+  Wire.write((uint8_t)mem);
+  Wire.write(buf, n);
+  return Wire.endTransmission() == 0;
+}
+
+// Same limits as the B CAL / A / D / T commands
+static bool settingsValid(const Settings &st) {
+  if (st.magic != SETTINGS_MAGIC || st.version != SETTINGS_VERSION || st.size != sizeof(Settings))
+    return false;
+  if (st.crc != settingsCrc(st)) return false;
+  if (!batKInRange(st.batK)) return false;
+  if (st.accel < 1 || st.accel > 20000 || st.decel < 1 || st.decel > 20000) return false;
+  if (st.minDuty >= st.maxDuty) return false;
+  if (st.timeoutMs != 0 && (st.timeoutMs < 50 || st.timeoutMs > 30000)) return false;
+  return true;
+}
+
+static void settingsDefaults(Settings &st) {
+  memset(&st, 0, sizeof(st));
+  st.magic     = SETTINGS_MAGIC;
+  st.version   = SETTINGS_VERSION;
+  st.size      = sizeof(Settings);
+  st.batK      = BAT_K_NOMINAL;
+  st.accel     = DEFAULT_ACCEL;
+  st.decel     = DEFAULT_DECEL;
+  st.minDuty   = DEFAULT_MIN_DUTY;
+  st.maxDuty   = DEFAULT_MAX_DUTY;
+  st.timeoutMs = DEFAULT_TIMEOUT_MS;
+}
+
+// Read the record at boot; on any problem `stored` keeps the defaults
+static void loadSettings() {
+  settingsDefaults(stored);
+  framPresent = i2cProbe(FRAM_I2C_ADDR);
+  if (!framPresent) return;
+  Settings st;
+  if (framRead(FRAM_REC_ADDR, reinterpret_cast<uint8_t *>(&st), sizeof(st)) && settingsValid(st)) {
+    stored = st;
+    recordValid = true;
+  }
+}
+
+// Write `stored` and read it back. Well under 1 ms at 400 kHz, fine while the motors run.
+static bool saveSettings() {
+  if (!framPresent) framPresent = i2cProbe(FRAM_I2C_ADDR);   // connected after boot
+  if (!framPresent) return false;
+  stored.crc = settingsCrc(stored);
+  Settings check;
+  bool ok = framWrite(FRAM_REC_ADDR, reinterpret_cast<const uint8_t *>(&stored), sizeof(stored)) &&
+            framRead(FRAM_REC_ADDR, reinterpret_cast<uint8_t *>(&check), sizeof(check)) &&
+            memcmp(&check, &stored, sizeof(check)) == 0;
+  if (ok) recordValid = true;
+  else    framPresent = i2cProbe(FRAM_I2C_ADDR);
+  return ok;
+}
+
+static void setupI2c() {
+  Wire.setSCL(I2C_SCL_PIN);
+  Wire.setSDA(I2C_SDA_PIN);
+  Wire.begin();
+  Wire.setClock(400000);               // FRAM: up to 1 MHz, SSD1306: 400 kHz
 }
 
 // ---------------------------------------------------------------------------
@@ -451,7 +511,8 @@ static void handleBattery(char *p) {
     }
     batK = (uint16_t)newK;
     batFiltQ4 = (int32_t)mv << 4;        // re-seed filter in the new scale
-    reply(saveBatCal() ? "OK" : "ERR FLASH");
+    stored.batK = batK;                  // applied in RAM even if the FRAM write fails
+    reply(saveSettings() ? "OK" : "ERR FRAM");
     return;
   }
 
@@ -459,7 +520,8 @@ static void handleBattery(char *p) {
     if (!atEnd(p)) { reply("ERR ARGS"); return; }
     batK = BAT_K_NOMINAL;
     batValid = false;
-    reply(saveBatCal() ? "OK" : "ERR FLASH");
+    stored.batK = batK;
+    reply(saveSettings() ? "OK" : "ERR FRAM");
     return;
   }
 
@@ -502,6 +564,40 @@ static void sendConfig() {
   Serial.print(minDuty);    Serial.print(' ');
   Serial.print(maxDuty);    Serial.print(' ');
   Serial.println(cfgTimeout);
+}
+
+// Make the A / D / T values in `stored` the running configuration
+static void applyMotionSettings() {
+  cfgAccel = stored.accel; cfgDecel = stored.decel; cfgTimeout = stored.timeoutMs;
+  int32_t sa = rateToStepQ8(cfgAccel), sd = rateToStepQ8(cfgDecel);
+  uint32_t t = (uint32_t)cfgTimeout * CONTROL_HZ / 1000;
+  {
+    IrqLock lock;
+    accelStepQ8 = sa; decelStepQ8 = sd;
+    timeoutTicks = t;
+    lastCmdTick = tickCount;
+  }
+  setDutyLimits(stored.minDuty, stored.maxDuty);
+}
+
+static void handleSave(char *p) {
+  if (parseWord(p, "RST")) {             // W RST : A / D / T back to defaults, then save
+    if (!atEnd(p)) { reply("ERR ARGS"); return; }
+    Settings def;
+    settingsDefaults(def);
+    stored.accel = def.accel; stored.decel = def.decel;
+    stored.minDuty = def.minDuty; stored.maxDuty = def.maxDuty;
+    stored.timeoutMs = def.timeoutMs;
+    applyMotionSettings();
+  } else if (atEnd(p)) {                 // W : save the current A / D / T
+    stored.accel = cfgAccel; stored.decel = cfgDecel;
+    stored.minDuty = minDuty; stored.maxDuty = maxDuty;
+    stored.timeoutMs = cfgTimeout;
+  } else {
+    reply("ERR ARGS");
+    return;
+  }
+  reply(saveSettings() ? "OK" : "ERR FRAM");
 }
 
 static void handleLine(char *line) {
@@ -606,6 +702,20 @@ static void handleLine(char *line) {
       handleBattery(p);
       return;
 
+    case 'W':  // save settings: W | W RST
+      touchHost();
+      handleSave(p);
+      return;
+
+    case 'F':  // storage state: FRAM <present> <record_valid>
+      if (!atEnd(p)) { reply("ERR ARGS"); return; }
+      touchHost();
+      framPresent = i2cProbe(FRAM_I2C_ADDR);
+      Serial.print("FRAM ");
+      Serial.print(framPresent ? 1 : 0); Serial.print(' ');
+      Serial.println(recordValid ? 1 : 0);
+      return;
+
     case 'V':
       if (!atEnd(p)) { reply("ERR ARGS"); return; }
       touchHost();
@@ -648,15 +758,8 @@ static bool    oledPresent;
 static uint8_t oledRow = 8;            // next tile row to send, 8 = frame complete
 static uint32_t oledFrameMs;
 
-static bool i2cProbe(uint8_t addr) {
-  Wire.beginTransmission(addr);
-  return Wire.endTransmission() == 0;
-}
-
+// I2C is already up (setupI2c())
 static void setupOled() {
-  Wire.setSCL(OLED_SCL_PIN);
-  Wire.setSDA(OLED_SDA_PIN);
-  Wire.begin();
   uint8_t addr = 0;
   if (i2cProbe(0x3C))      addr = 0x3C;
   else if (i2cProbe(0x3D)) addr = 0x3D;
@@ -778,7 +881,10 @@ void setup() {
   timeoutTicks = (uint32_t)DEFAULT_TIMEOUT_MS * CONTROL_HZ / 1000;
 
   setupPwm();
-  loadBatCal();
+  setupI2c();
+  loadSettings();                      // FRAM record, or defaults
+  batK = stored.batK;
+  applyMotionSettings();
   setupAdc();
   setupControlTick();
 
@@ -790,6 +896,7 @@ void setup() {
   setupOled();
   touchHost();
   sendBoot();
+  if (!framPresent) reply("EV NOFRAM");
 }
 
 void loop() {

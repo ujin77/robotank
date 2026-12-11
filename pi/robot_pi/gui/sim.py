@@ -29,6 +29,8 @@ class SimulatedTank:
         self.current = [0.0, 0.0]
         self.failsafe = False
         self.scale = self.nominal = 5700
+        self.fram: dict[str, int] | None = None  # saved record; None = blank chip
+        self.fram_present = True
         self._last_cmd = self._last_tick = time.monotonic()
         self._emit(f"EV BOOT tank_fw {SIM_VERSION}")
 
@@ -152,7 +154,33 @@ class SimulatedTank:
             return self._emit(f"VER tank_fw {SIM_VERSION}")
         if cmd == "B":
             return self._battery(args)
+        if cmd == "F":
+            if args:
+                return self._emit("ERR ARGS")
+            return self._emit(f"FRAM {int(self.fram_present)} {int(self.fram is not None)}")
+        if cmd == "W":
+            return self._save(args)
         self._emit("ERR CMD")
+
+    def _store(self) -> None:
+        if not self.fram_present:
+            return self._emit("ERR FRAM")
+        self.fram = {
+            "scale": self.scale,
+            "accel": self.accel,
+            "decel": self.decel,
+            "dmin": self.dmin,
+            "dmax": self.dmax,
+            "timeout": self.timeout,
+        }
+        self._emit("OK")
+
+    def _save(self, args: list[str]) -> None:
+        if args == ["RST"] or args == ["rst"]:
+            self.accel, self.decel, self.dmin, self.dmax, self.timeout = 2000, 4000, 0, 228, 500
+        elif args:
+            return self._emit("ERR ARGS")
+        self._store()
 
     def _battery(self, args: list[str]) -> None:
         sub = args[0].upper() if args else ""
@@ -170,10 +198,10 @@ class SimulatedTank:
                 return self._emit("ERR NODATA")
             self.scale = self.scale * mv // self.battery_mv
             self.battery_mv = mv
-            return self._emit("OK")
+            return self._store()
         if sub in ("RST", "SCL") and len(args) == 1:
             if sub == "RST":
                 self.scale = self.nominal
-                return self._emit("OK")
+                return self._store()
             return self._emit(f"BSCL {self.scale} {self.nominal}")
         self._emit("ERR ARGS")

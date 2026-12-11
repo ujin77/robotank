@@ -7,9 +7,25 @@ robot_repo_version: main
 robot_repo_dest: "/home/{{ robot_user }}/robotank"
 robot_venv: "/home/{{ robot_user }}/.venvs/robotank"
 
-# Motor controller: Blue Pill (STM32F103), STM32duino USB CDC
-robot_mcu_usb_id:
-  vendor: "0483"
-  product: "5740"
+# Motor controller: Blue Pill (STM32F103), host link on its USART1
+# (PA9 TX, PA10 RX, 115200 8N1). How the Pi reaches it:
+#   gpio - the Pi's own UART: GPIO14 TXD (pin 8) -> PA10, GPIO15 RXD (pin 10) <- PA9, common GND
+#   usb  - a USB-UART adapter (3.3 V levels), matched by robot_uart_usb_id
+robot_uart: gpio
+
+# gpio: Pi 3/4/Zero W give the PL011 UART to Bluetooth and leave the mini-UART (ttyS0, baud rate
+# tied to the core clock) on GPIO14/15. dtoverlay=disable-bt puts the PL011 back on the pins.
+# Pi 5 and boards without Bluetooth don't need it: set false there to keep Bluetooth.
+robot_uart_disable_bt: true
+# Kernel name of the GPIO14/15 UART (with disable-bt where needed): ttyAMA0 on every model
+robot_uart_gpio_kernel: ttyAMA0
+# Reboot when config.txt / cmdline.txt changed (otherwise only a reminder is printed)
+robot_uart_reboot: false
+
+# usb: VID/PID of the adapter (lsusb). CH340 here; CP2102 is 10c4:ea60, FT232R 0403:6001
+robot_uart_usb_id:
+  vendor: "1a86"
+  product: "7523"
+
 # Stable name for the controller's serial port: /dev/<robot_tank_symlink>
 robot_tank_symlink: ttyTank

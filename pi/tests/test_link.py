@@ -25,7 +25,7 @@ class Recorder:
 
 
 def make_link(**kw):
-    link = TankLink(reply_timeout=0.3, boot_timeout=0.5, poll_interval=0.05, **kw)
+    link = TankLink(reply_timeout=0.3, poll_interval=0.05, **kw)
     return link, Recorder(link)
 
 
@@ -67,7 +67,7 @@ def test_drive_keepalive_and_stop():
         link.disconnect()
 
 
-def test_handshake_falls_back_to_version_without_boot_event():
+def test_handshake_without_boot_event():
     sim = SimulatedTank(read_timeout=0.01)
     sim._rx.get_nowait()  # drop EV BOOT, like STM32 over UART
     link, rec = make_link()

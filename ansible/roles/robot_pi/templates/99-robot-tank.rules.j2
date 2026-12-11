@@ -1,5 +1,10 @@
 # {{ ansible_managed }}
-# Motor controller (STM32 USB CDC) -> /dev/{{ robot_tank_symlink }}
-# ID_MM_DEVICE_IGNORE: keep ModemManager from probing the port (it grabs ttyACM* devices)
-{% set ids = robot_mcu_usb_id %}
+# Motor controller (STM32 USART1) -> /dev/{{ robot_tank_symlink }}
+{% if robot_uart == 'usb' %}
+# USB-UART adapter. ID_MM_DEVICE_IGNORE: keep ModemManager from probing the port
+{% set ids = robot_uart_usb_id %}
 SUBSYSTEM=="tty", ATTRS{idVendor}=="{{ ids.vendor }}", ATTRS{idProduct}=="{{ ids.product }}", SYMLINK+="{{ robot_tank_symlink }}", ENV{ID_MM_DEVICE_IGNORE}="1", GROUP="dialout", MODE="0660"
+{% else %}
+# Pi UART on GPIO14/15
+SUBSYSTEM=="tty", KERNEL=="{{ robot_uart_gpio_kernel }}", SYMLINK+="{{ robot_tank_symlink }}", GROUP="dialout", MODE="0660"
+{% endif %}

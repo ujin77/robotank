@@ -37,7 +37,7 @@ jobs:
       - run: pip install -e ".[dev,gui]"
       - run: pytest -q
 
-  # Same builds as CLion / `pio run`: env:usb (host over USB CDC, USBD_USE_CDC) and env:uart
+  # Same builds as CLion / `pio run` (host over USART1, no USB)
   firmware-pio:
     name: firmware (PlatformIO)
     runs-on: ubuntu-latest
@@ -55,35 +55,23 @@ jobs:
       - run: pio run -d stm32f103
       - run: pio run -d test/stm32_oled_test
 
-  # Arduino IDE path: the same sketches through the STM32duino core
+  # Arduino IDE path: the same sketches through the STM32duino core, USB support = None
   firmware-arduino:
-    name: firmware (arduino-cli, ${{ matrix.name }})
+    name: firmware (arduino-cli)
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: usb
-            # usb=CDCgen defines USBCON + USBD_USE_CDC (host over the board's micro-USB)
-            fqbn: STMicroelectronics:stm32:GenF1:pnum=BLUEPILL_F103C8,usb=CDCgen
-            sketch-paths: |
-              - stm32f103
-              - test/stm32_oled_test
-          - name: uart
-            fqbn: STMicroelectronics:stm32:GenF1:pnum=BLUEPILL_F103C8,usb=none
-            sketch-paths: |
-              - stm32f103
     steps:
       - uses: actions/checkout@v4
       - uses: arduino/compile-sketches@v1
         with:
-          fqbn: ${{ matrix.fqbn }}
+          fqbn: STMicroelectronics:stm32:GenF1:pnum=BLUEPILL_F103C8,usb=none
           platforms: |
             - name: STMicroelectronics:stm32
               source-url: https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json
           libraries: |
             - name: U8g2
-          sketch-paths: ${{ matrix.sketch-paths }}
+          sketch-paths: |
+            - stm32f103
+            - test/stm32_oled_test
           enable-warnings-report: true
 
   ansible:

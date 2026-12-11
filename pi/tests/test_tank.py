@@ -44,6 +44,25 @@ def test_wait_boot_timeout():
         tank.wait_boot(0.05)
 
 
+def test_handshake_reads_version():
+    tank, t = make({"V": ["VER tank_fw 0.3.0"]})
+    assert tank.handshake() == "0.3.0"
+    assert tank.firmware_version == "0.3.0"
+    assert t.sent == ["", "V"]
+
+
+def test_handshake_retries_after_stale_error():
+    tank, t = make({"V": ["VER tank_fw 0.3.0"]}, pending=["ERR LEN"])
+    assert tank.handshake() == "0.3.0"
+    assert t.sent == ["", "V", "V"]
+
+
+def test_handshake_timeout():
+    tank, _ = make({})
+    with pytest.raises(TankTimeout):
+        tank.handshake(attempts=2)
+
+
 def test_move_sends_command():
     tank, t = make({"M 500 -500": ["OK"]})
     tank.move(500, -500)

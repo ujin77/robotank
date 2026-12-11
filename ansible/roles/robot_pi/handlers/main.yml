@@ -3,3 +3,15 @@
   ansible.builtin.shell: udevadm control --reload-rules && udevadm trigger --subsystem-match=tty
   changed_when: true
   become: true
+
+- name: Reboot for the UART boot config
+  ansible.builtin.reboot:
+  become: true
+  when: robot_uart_reboot
+  listen: UART boot config changed
+
+- name: Remind about the reboot
+  ansible.builtin.debug:
+    msg: "config.txt / cmdline.txt changed: reboot the Pi to free the GPIO UART (or set robot_uart_reboot: true)"
+  when: not robot_uart_reboot
+  listen: UART boot config changed

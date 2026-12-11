@@ -1,0 +1,52 @@
+---
+# The Pi's GPIO14/15 UART: enable it, keep the serial console and Bluetooth off it.
+# Takes effect after a reboot.
+
+- name: Find the boot partition (Bookworm /boot/firmware, older /boot)
+  ansible.builtin.stat:
+    path: /boot/firmware/config.txt
+  register: robot_boot_fw
+
+- name: Set boot paths
+  ansible.builtin.set_fact:
+    robot_boot_dir: "{{ '/boot/firmware' if robot_boot_fw.stat.exists else '/boot' }}"
+
+- name: Enable the GPIO UART in config.txt
+  ansible.builtin.blockinfile:
+    path: "{{ robot_boot_dir }}/config.txt"
+    marker: "# {mark} wall_e motor controller UART"
+    block: |
+      [all]
+      enable_uart=1
+      {% if robot_uart_disable_bt %}
+      dtoverlay=disable-bt
+      {% endif %}
+  become: true
+  notify: UART boot config changed
+
+- name: Remove the serial console from cmdline.txt
+  ansible.builtin.replace:
+    path: "{{ robot_boot_dir }}/cmdline.txt"
+    regexp: '\s*console=(serial0|ttyAMA0|ttyS0),[0-9]+'
+    replace: ""
+  become: true
+  notify: UART boot config changed
+
+- name: No login shell on the UART
+  ansible.builtin.systemd_service:
+    name: "serial-getty@{{ robot_uart_gpio_kernel }}.service"
+    enabled: false
+    state: stopped
+  become: true
+
+- name: Collect services
+  ansible.builtin.service_facts:
+  when: robot_uart_disable_bt
+
+- name: Stop the Bluetooth UART attach service (Bluetooth is off with disable-bt)
+  ansible.builtin.systemd_service:
+    name: hciuart.service
+    enabled: false
+    state: stopped
+  become: true
+  when: robot_uart_disable_bt and 'hciuart.service' in ansible_facts.services

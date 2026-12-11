@@ -13,9 +13,15 @@ from ..tank import MAX_LINE, TankError, TankTimeout
 
 SPEED_MAX = 1000
 
-# USB VID:PID of the controller (same as ansible robot_mcu_usb_id)
+# The controller talks over USART1 (PA9/PA10); from a desktop it is reached through a
+# USB-UART adapter. VID:PID of common adapters, listed first in the port list.
 KNOWN_USB_IDS: dict[tuple[int, int], str] = {
-    (0x0483, 0x5740): "STM32 (USB CDC)",
+    (0x1A86, 0x7523): "USB-UART CH340",
+    (0x1A86, 0x55D4): "USB-UART CH9102",
+    (0x10C4, 0xEA60): "USB-UART CP210x",
+    (0x0403, 0x6001): "USB-UART FT232R",
+    (0x0403, 0x6015): "USB-UART FT231X",
+    (0x067B, 0x2303): "USB-UART PL2303",
 }
 
 

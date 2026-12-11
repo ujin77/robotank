@@ -69,13 +69,13 @@ static const bool INVERT_LEFT  = false;
 static const bool INVERT_RIGHT = true;
 
 // Defaults (all can be changed at runtime via the protocol)
-static const uint16_t DEFAULT_ACCEL      = 2000;  // permille per second (0 -> 100% in 0.5 s)
-static const uint16_t DEFAULT_DECEL      = 3000;  // permille per second
+static const uint16_t DEFAULT_ACCEL      = 1000;  // permille per second (0 -> 100% in 1 s)
+static const uint16_t DEFAULT_DECEL      = 1000;  // permille per second
 static const uint8_t  DEFAULT_MIN_DUTY   = 0;     // duty (0..255) for the smallest non-zero speed
 // Duty at 100%: limits average motor voltage. Pack is LiFePO4 4S (resting full ~13.4 V,
 // 14.6 V only while charging), motors are 12 V: 255 * 12 / 13.4 ~= 228
 static const uint8_t  DEFAULT_MAX_DUTY   = 228;
-static const uint16_t DEFAULT_TIMEOUT_MS = 500;   // failsafe: stop if host is silent this long (0 = off)
+static const uint16_t DEFAULT_TIMEOUT_MS = 1000;   // failsafe: stop if host is silent this long (0 = off)
 
 static const int16_t SPEED_MAX = 1000;            // protocol speed range: -1000..+1000
 

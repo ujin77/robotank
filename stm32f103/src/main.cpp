@@ -1,7 +1,7 @@
-// wall_e_stm32.ino — tracked chassis motor firmware, STM32 port
+// wall_e STM32 firmware — tracked chassis motor controller
 // Board  : Blue Pill, STM32F103C8T6 (72 MHz), STM32duino core
 // Drivers: 2x BTS7960 (IBT-2), motors: 2x GB37-3540 (no encoders)
-// Host   : Raspberry Pi, line-based ASCII protocol (same as the Nano version, see docs/protocol.md)
+// Host   : Raspberry Pi, line-based ASCII protocol (see docs/protocol.md)
 // Display: SSD1306 128x64 I2C status screen (optional, auto-detected)
 //
 // Arduino IDE, Tools:
@@ -26,11 +26,11 @@
 //   SysTick - millis()
 // Consequences: no analogWrite() on PA6/PA7/PB0/PB1, do not reuse TIM2/TIM3.
 //
-// Differences from the Nano build visible to the host:
+// Host link notes:
 //   - opening the port does not reset the MCU. Over USB CDC the firmware sends EV BOOT
 //     again every time the host asserts DTR (pyserial does this on open), so a client
 //     that waits for EV BOOT keeps working. Over USART1 EV BOOT is sent at power-up only.
-//   - B SCL reports the STM32 scale (mV per unit of ADC_bat/ADC_vrefint), not the Nano Q16 value.
+//   - B SCL reports mV per unit of ADC_bat/ADC_vrefint.
 
 #include <Arduino.h>
 #include <Wire.h>
@@ -97,7 +97,7 @@ static const uint16_t BAT_K_NOMINAL = (uint16_t)(VREFINT_MV * (BAT_R1 + BAT_R2) 
 // but the value is lost at reset). Temporarily 0 while bringing up the board.
 #define BAT_CAL_IN_FLASH 0
 
-static const uint16_t EEPROM_MAGIC = 0x7B32;      // calibration record marker, differs from the Nano layout
+static const uint16_t EEPROM_MAGIC = 0x7B32;      // calibration record marker
 
 // OLED
 static const uint32_t OLED_FRAME_MS = 200;        // new frame every 200 ms, sent one row per loop pass
@@ -108,7 +108,7 @@ static const uint32_t LINK_TIMEOUT_MS = 1000;     // "LINK" on screen if the hos
 #endif
 
 // ---------------------------------------------------------------------------
-// Interrupt lock (replacement for AVR ATOMIC_BLOCK)
+// Interrupt lock (RAII, disables IRQs for the scope)
 // ---------------------------------------------------------------------------
 
 class IrqLock {

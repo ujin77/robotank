@@ -193,7 +193,7 @@ class TankLink:
         self.on_state("error" if reason else "disconnected", reason)
 
     def _handshake(self, tank: Tank) -> None:
-        """Nano resets on open and STM32-USB sends EV BOOT on DTR; STM32-UART sends nothing."""
+        """USB CDC sends EV BOOT on DTR (on open); over UART nothing comes, so fall back to V."""
         try:
             tank.wait_boot(self.boot_timeout)
             self.firmware_version = tank.firmware_version

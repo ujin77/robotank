@@ -1,4 +1,4 @@
-// oled_test — minimal Blue Pill (STM32F103C8T6) + SSD1306 128x64 I2C check.
+// stm32_oled_test — minimal Blue Pill (STM32F103C8T6) + SSD1306 128x64 I2C check.
 //
 // Core:    STM32duino ("STM32 MCU based boards")
 // Board:   Generic STM32F1 series -> BluePill F103C8 (or F103CB for 128K clones)

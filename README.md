@@ -1,24 +1,23 @@
-# robotank
+# wall-e
 
-Гусенична платформа: 2× GB37-3540 (12 В), 2× BTS7960, моторами керує Arduino Nano V3
-або STM32F103 (Blue Pill), Raspberry Pi — «мозок», зв'язок з Pi по USB. Живлення — LiFePO4 4S.
+Гусенична платформа: 2× GB37-3540 (12 В), 2× BTS7960, моторами керує STM32F103 (Blue Pill),
+Raspberry Pi — «мозок», зв'язок з Pi по USB. Живлення — LiFePO4 4S.
 
 ## Структура
 
 | Шлях | Що там |
 |---|---|
-| `firmware/wall_e_nano_v3/` | скетч Arduino IDE для Nano |
-| `firmware/wall_e_stm32/` | той самий протокол на STM32 (PWM 20 кГц, OLED), див. README там |
-| `firmware/oled_test/` | тест плати STM32 + OLED |
+| `stm32f103/` | прошивка Blue Pill (PWM 20 кГц, OLED): PlatformIO/CLion або Arduino IDE, див. README там |
+| `test/stm32_oled_test/` | тест плати STM32 + OLED |
 | `pi/` | Python-пакет `robot_pi`: клієнт протоколу, CLI `robot-tank`, десктопний GUI `wall-e-gui` |
-| `docs/protocol.md` | підключення, протокол Nano ↔ Pi, калібрування |
+| `docs/protocol.md` | протокол контролер ↔ Pi, калібрування |
 | `ansible/` | підготовка Pi: пакети, udev `/dev/ttyTank`, venv з `robot_pi` |
 | `.github/workflows/ci.yml` | збірка прошивки, ruff + pytest, тест GUI на macOS, syntax-check Ansible |
 
 ## Швидкий старт
 
-**Прошивка** — відкрий в Arduino IDE `firmware/wall_e_nano_v3/wall_e_nano_v3.ino` (плата *Arduino Nano*)
-або `firmware/wall_e_stm32/wall_e_stm32.ino` (налаштування — у `firmware/wall_e_stm32/README.md`).
+**Прошивка** — `cd stm32f103 && pio run -e usb -t upload` (ST-Link), або відкрий проєкт у CLion,
+або `stm32f103/stm32f103.ino` в Arduino IDE. Налаштування — у [`stm32f103/README.md`](stm32f103/README.md).
 
 **Pi (вручну):**
 
@@ -26,7 +25,7 @@
 cd pi
 python3 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
-robot-tank --port /dev/ttyUSB0 version
+robot-tank --port /dev/ttyACM0 version
 robot-tank status
 robot-tank move 300 300 --hold 2
 ```
@@ -40,7 +39,7 @@ pip install -e ".[gui]"
 wall-e-gui            # або: python -m robot_pi.gui
 ```
 
-* Порт обирається зі списку (на macOS лише `/dev/cu.*`; контролери Nano/CH340 і STM32 позначені ★),
+* Порт обирається зі списку (на macOS лише `/dev/cu.*`; контролер STM32 позначений ★),
   можна вписати шлях вручну. Пункт «Симулятор» — спробувати без заліза.
 * Керування: джойстик мишею, клавіші W/A/S/D або стрілки (з будь-якою розкладкою), вкладка «Гусениці»
   з окремими повзунками; «Макс. швидкість» обмежує все. `Esc` — `S`, пробіл — `X`.
@@ -60,8 +59,7 @@ ansible-playbook site.yml
 ```
 
 Після цього контролер доступний як `/dev/ttyTank`, а CLI — у `~/.venvs/robotank/bin/robot-tank`.
-Плата задається змінною `robot_mcu`: `nano` (типово, CH340 `1a86:7523`) або `stm32` (USB CDC `0483:5740`);
-VID/PID — у `robot_mcu_usb_ids`.
+Правило udev шукає USB CDC STM32 `0483:5740`, VID/PID — у `robot_mcu_usb_id`.
 
 ## Розробка
 

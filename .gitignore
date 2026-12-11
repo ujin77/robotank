@@ -1,5 +1,6 @@
 # Arduino IDE / arduino-cli build output
-firmware/**/build/
+stm32f103/build/
+test/**/build/
 
 # PlatformIO / CLion
 .pio/

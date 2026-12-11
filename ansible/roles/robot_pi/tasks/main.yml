@@ -1,4 +1,9 @@
 ---
+- name: Check robot_uart
+  ansible.builtin.assert:
+    that: robot_uart in ['gpio', 'usb']
+    fail_msg: "robot_uart must be gpio or usb, got {{ robot_uart }}"
+
 - name: Install system packages
   ansible.builtin.apt:
     name:
@@ -16,6 +21,10 @@
     groups: dialout
     append: true
   become: true
+
+- name: Free the GPIO UART for the motor controller
+  ansible.builtin.include_tasks: gpio_uart.yml
+  when: robot_uart == 'gpio'
 
 - name: Stable /dev/{{ robot_tank_symlink }} symlink for the motor controller
   ansible.builtin.template:

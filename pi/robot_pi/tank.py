@@ -86,20 +86,15 @@ class Tank:
     # -- construction -----------------------------------------------------
 
     @classmethod
-    def open(
-        cls,
-        port: str,
-        baud: int = DEFAULT_BAUD,
-        boot_timeout: float = 3.0,
-        **kwargs,
-    ) -> Tank:
-        """Open the port and wait for EV BOOT (sent on DTR when the port opens over USB CDC)."""
+    def open(cls, port: str, baud: int = DEFAULT_BAUD, **kwargs) -> Tank:
+        """Open the UART and check the link with V (see handshake())."""
         import serial  # lazy: tests and tooling don't need pyserial
 
         ser = serial.Serial(port, baud, timeout=0.1)
+        ser.reset_input_buffer()
         tank = cls(ser, **kwargs)
         try:
-            tank.wait_boot(boot_timeout)
+            tank.handshake()
         except Exception:
             ser.close()
             raise
@@ -139,6 +134,24 @@ class Tank:
                 if line.startswith("EV BOOT"):
                     return
         raise TankTimeout("no EV BOOT from tank_fw")
+
+    def handshake(self, attempts: int = 3) -> str:
+        """Check the link and read the firmware version with V.
+
+        Over UART opening the port neither resets the MCU nor makes it say anything
+        (EV BOOT comes at power-up only), so ask instead of waiting. A newline first
+        terminates any partial line left in the firmware buffer; a stale reply to it
+        (ERR LEN) only costs one retry.
+        """
+        self._t.write(b"\n")
+        last: Exception | None = None
+        for _ in range(attempts):
+            try:
+                self.firmware_version = self.version()
+                return self.firmware_version
+            except (TankError, TankTimeout, ValueError) as e:
+                last = e
+        raise TankTimeout(f"no valid answer to V: {last}")
 
     def command(self, cmd: str, *, check_len: bool = True) -> str:
         """Send one command and return its reply; raise TankError on ERR.

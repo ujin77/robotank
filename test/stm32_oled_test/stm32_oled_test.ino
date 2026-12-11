@@ -13,7 +13,7 @@
 // What it does:
 //   - LED on PC13 blinks once per second (heartbeat, works even without OLED)
 //   - OLED shows uptime as HH:MM:SS plus a seconds counter
-//   - Serial prints the same once per second
+//   - Serial (USART1: PA9 TX, PA10 RX, 115200; Arduino IDE USB support: None) prints the same once per second
 //   - If no device answers at 0x3C/0x3D, LED blinks fast and Serial reports it
 
 #include <Wire.h>

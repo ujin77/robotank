@@ -12,7 +12,8 @@
 | АЦП батареї   | 12 біт, кожен замір ділиться на VREFINT (не залежить від 3.3 В) |
 | Калібровка  | остання сторінка flash (за реальним обсягом чипа, без бібліотеки EEPROM) |
 | Дисплей   | SSD1306 128×64, якщо знайдений на 0x3C/0x3D |
-| Скидання при відкритті порту   | ні; по USB `EV BOOT` надсилається на кожен фронт DTR |
+| Зв'язок з хостом | USART1 (PA9/PA10), 115200 8N1; USB плати не використовується |
+| Скидання при відкритті порту   | ні; `EV BOOT` лише після подачі живлення, хост перевіряє зв'язок через `V` |
 
 ## Підключення
 
@@ -24,8 +25,7 @@
 | Правий R_EN + L_EN | PB13 |
 | Дільник батареї | PA0 |
 | OLED SCL / SDA | PB6 / PB7, живлення 3.3 В |
-| Хост, варіант USB | micro-USB плати |
-| Хост, варіант UART | PA9 (TX) → RX Pi, PA10 (RX) ← TX Pi, спільна GND |
+| Хост (USART1) | PA9 (TX) → RX Pi (GPIO15, пін 10), PA10 (RX) ← TX Pi (GPIO14, пін 8), спільна GND |
 | Світлодіод | PC13: коротке блимання раз на секунду — норма, часте — failsafe |
 
 **Живлення плати.** Від окремого DC-DC на 5 В на пін **5V** (далі стабілізатор плати дає 3.3 В) або від стабільних 3.3 В на пін **3.3**. Батарею напряму не підключати.
@@ -37,21 +37,19 @@
 ## PlatformIO / CLion
 
 ```bash
-pio run                    # обидва варіанти: env:usb і env:uart
-pio run -e usb -t upload   # прошити через ST-Link (SWD)
-pio device monitor
+pio run                    # env:bluepill
+pio run -t upload          # прошити через ST-Link (SWD)
+pio device monitor -p /dev/ttyUSB0   # порт USB-UART адаптера на PA9/PA10
 ```
 
-* `env:usb` — хост через micro-USB плати (`-D USBCON -D USBD_USE_CDC`);
-* `env:uart` — хост через USART1 (PA9/PA10), 115200 8N1.
+Один env `bluepill`, USB вимкнений (без `USBCON`/`USBD_USE_CDC`). Якщо зібрати з USB CDC, `Serial` пішов би
+на USB замість USART1, тому прошивка в такому разі не компілюється (`#error`).
 
 ## Arduino IDE
 
 * Відкрийте `stm32f103/stm32f103.ino` (назва `.ino` має збігатися з папкою).
 * Плата: **Generic STM32F1 series**, Board part number **BluePill F103C8**.
-* USB support:
-  * **CDC (generic 'Serial' supersede U(S)ART)** — хост через micro-USB плати;
-  * **None** — хост через USART1 (PA9/PA10), 115200 8N1.
+* U(S)ART support: **Enabled (generic 'Serial')**, USB support: **None** — хост через USART1 (PA9/PA10), 115200 8N1.
 * Upload method: **STM32CubeProgrammer (SWD)**.
 * Бібліотека **U8g2**.
 
@@ -59,14 +57,15 @@ pio device monitor
 
 * Світлодіод PC13 коротко блимає раз на секунду: прошивка працює.
 * Світиться постійно: HardFault (обробник у прошивці вмикає світлодіод).
-* Не світиться зовсім і немає порту: прошивка зависла в `setup()` до першого `loop()`.
+* Не світиться зовсім і немає відповіді по UART: прошивка зависла в `setup()` до першого `loop()`.
 
 У коді PWM-піни задані як `PinName` (`PA_7_ALT1`, `PB_0_ALT1`, `PB_1_ALT1`), а не номерами `PA7`/`PB0`/`PB1`. У таблиці пінів F103 ці ніжки спершу описані як TIM1_CHxN, і `HardwareTimer::setMode()` з простим номером потрапляв у `Error_Handler()`, тобто плата вішалась одразу на старті.
 
 ## Хост (Raspberry Pi)
 
-* **USB CDC.** Пристрій з'явиться як `/dev/ttyACM0` (VID:PID `0483:5740`), а не як ttyUSB від CH340. Роль Ansible з `robot_mcu: stm32` створює для нього `/dev/ttyTank`. Якщо на Blue Pill стоїть резистор R10 на 10k або 4.7k замість 1.5k, USB може працювати нестабільно.
-* **UART.** `/dev/serial0` (GPIO14/15), рівні 3.3 В збігаються. `EV BOOT` приходить лише після подачі живлення, тому `Tank.open()` з очікуванням `EV BOOT` не дочекається. Для цього варіанту клієнт треба навчити перевіряти зв'язок через `V`.
+* **UART Pi** (`robot_uart: gpio`, типово): GPIO14/15, рівні 3.3 В збігаються. Роль Ansible вмикає UART, прибирає з нього консоль і Bluetooth (`disable-bt`) і робить `/dev/ttyTank` → `ttyAMA0`.
+* **USB-UART адаптер** (`robot_uart: usb`): тільки з рівнями 3.3 В; VID/PID у `robot_uart_usb_id`. Так само підключається десктоп з GUI.
+* Відкриття порту плату не скидає, `EV BOOT` приходить лише після подачі живлення. `Tank.open()` і GUI перевіряють зв'язок командою `V`.
 
 ## Калібровка батареї
 
@@ -76,7 +75,7 @@ pio device monitor
 
 Запис калібровки стирає й переписує сторінку flash (~20–40 мс). На цей час CPU зупиняється, і такт керування затримується, а PWM продовжує працювати апаратно з останніми значеннями. Калібруйте, коли мотори стоять.
 
-Бібліотека EEPROM навмисно не використовується: для `BLUEPILL_F103C8` вона кладе дані на 0x0801FC00 (127-й КБ), і на чипах, де flash справді 64 КБ, прошивка падала в HardFault ще в `setup()` (немає USB-порту, порожній екран). Тепер сторінка береться з регістра обсягу flash (`0x1FFFF7E0`): 0x0800FC00 для 64 КБ, 0x0801FC00 для 128 КБ. Якщо запис не вдався, `B CAL`/`B RST` відповідають `ERR FLASH`. Після оновлення калібровку треба зробити заново.
+Бібліотека EEPROM навмисно не використовується: для `BLUEPILL_F103C8` вона кладе дані на 0x0801FC00 (127-й КБ), і на чипах, де flash справді 64 КБ, прошивка падала в HardFault ще в `setup()` (немає відповіді, порожній екран). Тепер сторінка береться з регістра обсягу flash (`0x1FFFF7E0`): 0x0800FC00 для 64 КБ, 0x0801FC00 для 128 КБ. Якщо запис не вдався, `B CAL`/`B RST` відповідають `ERR FLASH`. Після оновлення калібровку треба зробити заново.
 
 Поки плата вводиться в роботу, збереження калібровки у flash вимкнене (`#define BAT_CAL_IN_FLASH 0`): `B CAL` працює, але значення живе лише до перезапуску. Коли все запрацює, поставте `1`.
 
@@ -95,7 +94,5 @@ arduino-cli config add board_manager.additional_urls \
   https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json
 arduino-cli core update-index && arduino-cli core install STMicroelectronics:stm32
 arduino-cli lib install U8g2
-arduino-cli compile --fqbn STMicroelectronics:stm32:GenF1:pnum=BLUEPILL_F103C8,usb=CDCgen stm32f103
+arduino-cli compile --fqbn STMicroelectronics:stm32:GenF1:pnum=BLUEPILL_F103C8,usb=none stm32f103
 ```
-
-Для варіанту з хостом по UART: `usb=none`.

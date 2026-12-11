@@ -67,14 +67,12 @@ class TankLink:
         self,
         *,
         reply_timeout: float = 0.5,
-        boot_timeout: float = 3.0,
         drive_keepalive: float = 0.15,
         drive_min_interval: float = 0.04,
         poll_interval: float = 0.25,
         battery_every: int = 8,
     ):
         self.reply_timeout = reply_timeout
-        self.boot_timeout = boot_timeout
         self.drive_keepalive = drive_keepalive
         self.drive_min_interval = drive_min_interval
         self.poll_interval = poll_interval
@@ -193,15 +191,8 @@ class TankLink:
         self.on_state("error" if reason else "disconnected", reason)
 
     def _handshake(self, tank: Tank) -> None:
-        """USB CDC sends EV BOOT on DTR (on open); over UART nothing comes, so fall back to V."""
-        try:
-            tank.wait_boot(self.boot_timeout)
-            self.firmware_version = tank.firmware_version
-        except TankTimeout:
-            self._log("info", "EV BOOT не прийшов, перевіряю командою V")
-            self.firmware_version = None
-        version = tank.version()
-        self.firmware_version = self.firmware_version or version
+        """Over UART EV BOOT comes at power-up only: ask V instead of waiting for it."""
+        self.firmware_version = tank.handshake()
 
     def _guarded(self, tank: Tank, lt: LoggingTransport, cmd: str, quiet: bool) -> str | None:
         """Send a routine command; log protocol errors instead of raising them."""

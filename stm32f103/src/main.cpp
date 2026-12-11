@@ -1,15 +1,15 @@
 // wall_e STM32 firmware — tracked chassis motor controller
 // Board  : Blue Pill, STM32F103C8T6 (72 MHz), STM32duino core
 // Drivers: 2x BTS7960 (IBT-2), motors: 2x GB37-3540 (no encoders)
-// Host   : Raspberry Pi, line-based ASCII protocol (see docs/protocol.md)
+// Host   : Raspberry Pi over USART1 (PA9 TX, PA10 RX), 115200 8N1,
+//          line-based ASCII protocol (see docs/protocol.md). The board's USB is not used.
 // Display: SSD1306 128x64 I2C status screen (optional, auto-detected)
 //
 // Arduino IDE, Tools:
 //   Board              : Generic STM32F1 series
 //   Board part number  : BluePill F103C8
-//   U(S)ART support    : Enabled (generic 'Serial')
-//   USB support        : CDC (generic 'Serial' supersede U(S)ART)  -> host over the board's micro-USB
-//                        or "None"                                -> host over USART1 (PA9 TX, PA10 RX)
+//   U(S)ART support    : Enabled (generic 'Serial')  -> Serial = USART1 (PA9 TX, PA10 RX)
+//   USB support        : None
 //   Upload method      : STM32CubeProgrammer (SWD)
 // Library: U8g2
 //
@@ -18,7 +18,7 @@
 //   PA7  TIM3_CH2  LEFT  LPWM        PB13  RIGHT R_EN + L_EN
 //   PB0  TIM3_CH3  RIGHT RPWM        PA0   battery divider (ADC12_IN0)
 //   PB1  TIM3_CH4  RIGHT LPWM        PB6/PB7  I2C1 SCL/SDA (OLED)
-//   PC13 onboard LED (active low)
+//   PC13 onboard LED (active low)    PA9/PA10 USART1 TX/RX (host)
 //
 // Timer usage:
 //   TIM3 - PWM for both motors, 20 kHz, 3600 steps (all 4 channels latch together)
@@ -27,9 +27,8 @@
 // Consequences: no analogWrite() on PA6/PA7/PB0/PB1, do not reuse TIM2/TIM3.
 //
 // Host link notes:
-//   - opening the port does not reset the MCU. Over USB CDC the firmware sends EV BOOT
-//     again every time the host asserts DTR (pyserial does this on open), so a client
-//     that waits for EV BOOT keeps working. Over USART1 EV BOOT is sent at power-up only.
+//   - opening the port does not reset the MCU and EV BOOT is sent at power-up only:
+//     the host checks the link with V instead of waiting for EV BOOT.
 //   - B SCL reports mV per unit of ADC_bat/ADC_vrefint.
 
 #include <Arduino.h>
@@ -44,7 +43,7 @@
 // Configuration
 // ---------------------------------------------------------------------------
 
-static const uint32_t SERIAL_BAUD = 115200;      // USART1 only; ignored by USB CDC
+static const uint32_t SERIAL_BAUD = 115200;      // USART1, 8N1
 static const uint32_t PWM_FREQ_HZ = 20000;       // BTS7960 spec: up to 25 kHz
 static const uint32_t CONTROL_HZ  = 1000;        // control tick, 1 tick = 1 ms
 
@@ -103,8 +102,9 @@ static const uint16_t EEPROM_MAGIC = 0x7B32;      // calibration record marker
 static const uint32_t OLED_FRAME_MS = 200;        // new frame every 200 ms, sent one row per loop pass
 static const uint32_t LINK_TIMEOUT_MS = 1000;     // "LINK" on screen if the host spoke within this time
 
+// The host link is USART1. With USB CDC enabled the core maps Serial to the USB port instead.
 #if defined(USBCON) && defined(USBD_USE_CDC)
-#define HOST_USB_CDC 1
+#error "Host link is USART1 (PA9/PA10): build with USB support = None"
 #endif
 
 // ---------------------------------------------------------------------------
@@ -297,7 +297,7 @@ static bool batKInRange(uint32_t k) {
 // The EEPROM library is NOT used on purpose: for BLUEPILL_F103C8 it takes the flash end
 // from the CMSIS header (FLASH_BANK1_END = 0x0801FFFF, i.e. 128 KB) and reads 0x0801FC00.
 // On chips with real 64 KB (many clones) that read is a bus fault -> HardFault in setup():
-// no USB CDC port, blank OLED.
+// no answer on the serial port, blank OLED.
 static const uint32_t CAL_PAGE_SIZE = 1024;      // F103 low/medium density page size
 
 extern uint32_t _sidata, _sdata, _edata;         // linker script symbols
@@ -638,19 +638,6 @@ static void pollSerial() {
   }
 }
 
-// Over USB CDC the MCU is not reset when the host opens the port: announce ourselves
-// on every DTR rising edge instead, so a client waiting for EV BOOT still works.
-static void pollHostConnect() {
-#ifdef HOST_USB_CDC
-  static bool prevDtr = false;
-  bool dtr = SerialUSB.dtr();
-  if (dtr && !prevDtr) {
-    touchHost();
-    sendBoot();
-  }
-  prevDtr = dtr;
-#endif
-}
 
 // ---------------------------------------------------------------------------
 // OLED status screen
@@ -760,7 +747,7 @@ static void pollLed() {
 
 // ---------------------------------------------------------------------------
 // Fault indication: LED on PC13 lit steadily = HardFault (bad memory access, etc.).
-// Plain register access, works without USB/OLED. (Error_Handler() cannot be hooked the
+// Plain register access, works without the serial port/OLED. (Error_Handler() cannot be hooked the
 // same way: release builds define it as an inline endless loop via -DNDEBUG.)
 // ---------------------------------------------------------------------------
 
@@ -806,7 +793,6 @@ void setup() {
 }
 
 void loop() {
-  pollHostConnect();
   pollSerial();
   pollBattery();
   pollOled();

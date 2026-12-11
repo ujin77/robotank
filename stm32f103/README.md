@@ -1,17 +1,17 @@
-# wall_e_stm32 — STM32 (Blue Pill)
+# stm32f103 — STM32 (Blue Pill)
 
-Порт прошивки з Arduino Nano на STM32F103C8T6. Протокол той самий ([`docs/protocol.md`](../../docs/protocol.md)), клієнт `robot_pi.tank.Tank` працює без змін, якщо хост підключено через USB.
+Порт прошивки з Arduino Nano на STM32F103C8T6. Протокол ([`docs/protocol.md`](../../docs/protocol.md)), клієнт `robot_pi.tank.Tank`.
 
-## Що змінилося порівняно з Nano
+## Параметри
 
-| | Nano | STM32 |
-|---|---|---|
-| PWM | 3.9 кГц, 8 біт (мотори пищать) | **20 кГц**, 3600 кроків, один таймер TIM3 на обидва мотори |
-| Такт керування | Timer0 COMPA, ~976 Гц | TIM2, рівно 1 кГц |
-| АЦП батареї | 10 біт, опорна 1.1 В | 12 біт, кожен замір ділиться на VREFINT (не залежить від 3.3 В) |
-| Калібровка | EEPROM | остання сторінка flash (за реальним обсягом чипа, без бібліотеки EEPROM) |
-| Дисплей | — | SSD1306 128×64, якщо знайдений на 0x3C/0x3D |
-| Скидання при відкритті порту | так (DTR) | ні; по USB `EV BOOT` надсилається на кожен фронт DTR |
+| | STM32 |
+|---|---|
+| PWM | **20 кГц**, 3600 кроків, один таймер TIM3 на обидва мотори |
+| Такт керування   | TIM2, рівно 1 кГц |
+| АЦП батареї   | 12 біт, кожен замір ділиться на VREFINT (не залежить від 3.3 В) |
+| Калібровка  | остання сторінка flash (за реальним обсягом чипа, без бібліотеки EEPROM) |
+| Дисплей   | SSD1306 128×64, якщо знайдений на 0x3C/0x3D |
+| Скидання при відкритті порту   | ні; по USB `EV BOOT` надсилається на кожен фронт DTR |
 
 ## Підключення
 
@@ -82,8 +82,7 @@ arduino-cli config add board_manager.additional_urls \
   https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json
 arduino-cli core update-index && arduino-cli core install STMicroelectronics:stm32
 arduino-cli lib install U8g2
-arduino-cli compile --fqbn STMicroelectronics:stm32:GenF1:pnum=BLUEPILL_F103C8,usb=CDCgen \
-  firmware/wall_e_stm32
+arduino-cli compile --fqbn STMicroelectronics:stm32:GenF1:pnum=BLUEPILL_F103C8,usb=CDCgen stm32f103
 ```
 
 Для варіанту з хостом по UART: `usb=none`.

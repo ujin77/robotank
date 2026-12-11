@@ -13,9 +13,8 @@ from ..tank import MAX_LINE, TankError, TankTimeout
 
 SPEED_MAX = 1000
 
-# USB VID:PID of the supported controllers (same as ansible robot_mcu_usb_ids)
+# USB VID:PID of the controller (same as ansible robot_mcu_usb_id)
 KNOWN_USB_IDS: dict[tuple[int, int], str] = {
-    (0x1A86, 0x7523): "Nano (CH340)",
     (0x0483, 0x5740): "STM32 (USB CDC)",
 }
 

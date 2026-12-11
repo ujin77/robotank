@@ -37,46 +37,52 @@ jobs:
       - run: pip install -e ".[dev,gui]"
       - run: pytest -q
 
-  firmware:
-    name: firmware (${{ matrix.name }})
+  # Same builds as CLion / `pio run`: env:usb (host over USB CDC, USBD_USE_CDC) and env:uart
+  firmware-pio:
+    name: firmware (PlatformIO)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('**/platformio.ini') }}
+          restore-keys: pio-${{ runner.os }}-
+      - run: pip install platformio
+      - run: pio run -d stm32f103
+      - run: pio run -d test/stm32_oled_test
+
+  # Arduino IDE path: the same sketches through the STM32duino core
+  firmware-arduino:
+    name: firmware (arduino-cli, ${{ matrix.name }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: nano
-            fqbn: arduino:avr:nano
-            platforms: |
-              - name: arduino:avr
-            libraries: "[]"
-            sketch-paths: |
-              - firmware/wall_e_nano_v3
-          - name: stm32-usb
+          - name: usb
+            # usb=CDCgen defines USBCON + USBD_USE_CDC (host over the board's micro-USB)
             fqbn: STMicroelectronics:stm32:GenF1:pnum=BLUEPILL_F103C8,usb=CDCgen
-            platforms: |
-              - name: STMicroelectronics:stm32
-                source-url: https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json
-            libraries: |
-              - name: U8g2
             sketch-paths: |
-              - firmware/wall_e_stm32
-              - firmware/oled_test
-          - name: stm32-uart
+              - stm32f103
+              - test/stm32_oled_test
+          - name: uart
             fqbn: STMicroelectronics:stm32:GenF1:pnum=BLUEPILL_F103C8,usb=none
-            platforms: |
-              - name: STMicroelectronics:stm32
-                source-url: https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json
-            libraries: |
-              - name: U8g2
             sketch-paths: |
-              - firmware/wall_e_stm32
+              - stm32f103
     steps:
       - uses: actions/checkout@v4
       - uses: arduino/compile-sketches@v1
         with:
           fqbn: ${{ matrix.fqbn }}
-          platforms: ${{ matrix.platforms }}
-          libraries: ${{ matrix.libraries }}
+          platforms: |
+            - name: STMicroelectronics:stm32
+              source-url: https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json
+          libraries: |
+            - name: U8g2
           sketch-paths: ${{ matrix.sketch-paths }}
           enable-warnings-report: true
 

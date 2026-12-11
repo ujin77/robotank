@@ -27,13 +27,6 @@
   become: true
   notify: Reload udev
 
-- name: Remove the old Nano-only udev rule
-  ansible.builtin.file:
-    path: /etc/udev/rules.d/99-robot-nano.rules
-    state: absent
-  become: true
-  notify: Reload udev
-
 - name: Check out the repository
   ansible.builtin.git:
     repo: "{{ robot_repo_url }}"
@@ -49,7 +42,3 @@
     virtualenv_command: python3 -m venv
   become: true
   become_user: "{{ robot_user }}"
-
-- name: Install arduino-cli
-  ansible.builtin.include_tasks: arduino_cli.yml
-  when: robot_install_arduino_cli | bool

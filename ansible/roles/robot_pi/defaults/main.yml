@@ -2,24 +2,14 @@
 # User the robot code runs as (must be in the dialout group for the serial port)
 robot_user: "{{ ansible_user | default('pi') }}"
 
-robot_repo_url: https://github.com/ujin77/robotank.git
+robot_repo_url: https://github.com/ujin77/wall-e.git
 robot_repo_version: main
 robot_repo_dest: "/home/{{ robot_user }}/robotank"
 robot_venv: "/home/{{ robot_user }}/.venvs/robotank"
 
-# Motor controller board: nano | stm32
-robot_mcu: nano
-# USB IDs per board. Nano: CH340 clones = 1a86:7523 (FTDI originals = 0403:6001).
-# STM32 (Blue Pill, STM32duino USB CDC) = 0483:5740.
-robot_mcu_usb_ids:
-  nano:
-    vendor: "1a86"
-    product: "7523"
-  stm32:
-    vendor: "0483"
-    product: "5740"
+# Motor controller: Blue Pill (STM32F103), STM32duino USB CDC
+robot_mcu_usb_id:
+  vendor: "0483"
+  product: "5740"
 # Stable name for the controller's serial port: /dev/<robot_tank_symlink>
 robot_tank_symlink: ttyTank
-
-# Optional: build and flash the sketch from the Pi with arduino-cli
-robot_install_arduino_cli: false

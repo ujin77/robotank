@@ -93,7 +93,7 @@ class Tank:
         boot_timeout: float = 3.0,
         **kwargs,
     ) -> Tank:
-        """Open the port and wait for EV BOOT (opening the port resets the Nano)."""
+        """Open the port and wait for EV BOOT (sent on DTR when the port opens over USB CDC)."""
         import serial  # lazy: tests and tooling don't need pyserial
 
         ser = serial.Serial(port, baud, timeout=0.1)

@@ -61,6 +61,14 @@ class Battery:
         return self.mv / 1000
 
 
+@dataclass(frozen=True)
+class Storage:
+    """Settings storage (FRAM) state, reply to F."""
+
+    present: bool  # FRAM answers on I2C
+    valid: bool  # FRAM holds a valid settings record (else the firmware runs on defaults)
+
+
 def _ints(reply: str, prefix: str, count: int) -> list[int]:
     parts = reply.split()
     if not parts or parts[0] != prefix or len(parts) != count + 1:
@@ -227,3 +235,15 @@ class Tank:
 
     def battery_reset(self) -> None:
         self._ok("B RST")
+
+    def storage(self) -> Storage:
+        present, valid = _ints(self.command("F"), "FRAM", 2)
+        return Storage(bool(present), bool(valid))
+
+    def save_settings(self) -> None:
+        """Store the current A / D / T values in FRAM (applied at the next boot)."""
+        self._ok("W")
+
+    def reset_settings(self) -> None:
+        """A / D / T back to firmware defaults, now and in FRAM."""
+        self._ok("W RST")

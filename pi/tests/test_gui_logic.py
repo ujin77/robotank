@@ -8,12 +8,12 @@ from robot_pi.gui.commands import (
     self_test,
 )
 from robot_pi.gui.sim import SimulatedTank
-from robot_pi.tank import Tank
+from robot_pi.tank import Tank, TankError
 
 
 def test_catalog_covers_protocol():
     letters = {c.template.split()[0] for c in COMMANDS}
-    assert letters == set("MSXADTQCBPV")
+    assert letters == set("MSXADTQCBWFPV")
     assert {c.template for c in COMMANDS if c.template.startswith("B")} == {
         "B",
         "B CAL {}",
@@ -71,7 +71,7 @@ def test_self_test_passes_against_simulator():
     failed = [r for r in results if not r.ok]
     assert not failed, failed
     sent = {r.command for r in results}
-    assert {"P", "V", "Q", "C", "B", "B SCL", "S", "X", "Z", "M 2000 0"} <= sent
+    assert {"P", "V", "Q", "C", "B", "B SCL", "F", "S", "X", "Z", "M 2000 0"} <= sent
     assert any(r.reply == "ERR LEN" for r in results)
 
 
@@ -82,3 +82,18 @@ def test_self_test_reports_failures():
     results = list(self_test(send))
     assert not next(r for r in results if r.command == "P").ok
     assert next(r for r in results if r.command == "S").ok
+
+
+def test_simulator_fram_persists_settings():
+    sim = SimulatedTank(read_timeout=0.01)
+    tank = Tank(sim, reply_timeout=0.2)
+    tank.wait_boot(0.2)
+    assert tank.storage().valid is False
+    tank.set_ramp(1500, 2500)
+    tank.save_settings()
+    assert sim.fram["accel"] == 1500
+    tank.reset_settings()
+    assert tank.config().accel == 2000
+    sim.fram_present = False
+    with pytest.raises(TankError):
+        tank.save_settings()

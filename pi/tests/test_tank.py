@@ -2,7 +2,7 @@ from collections import deque
 
 import pytest
 
-from robot_pi.tank import Battery, Config, Status, Tank, TankError, TankTimeout
+from robot_pi.tank import Battery, Config, Status, Storage, Tank, TankError, TankTimeout
 
 
 class FakeTransport:
@@ -91,6 +91,16 @@ def test_config_and_battery():
     b = tank.battery()
     assert b == Battery(13284, 13301)
     assert b.volts == pytest.approx(13.284)
+
+
+def test_storage_and_save():
+    tank, t = make({"F": ["FRAM 1 0"], "W": ["OK"], "W RST": ["ERR FRAM"]})
+    assert tank.storage() == Storage(present=True, valid=False)
+    tank.save_settings()
+    with pytest.raises(TankError) as e:
+        tank.reset_settings()
+    assert e.value.code == "FRAM"
+    assert t.sent == ["F", "W", "W RST"]
 
 
 def test_version_and_ping():

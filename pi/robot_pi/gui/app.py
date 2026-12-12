@@ -823,3 +823,8 @@ def main(argv: list[str] | None = None) -> int:
     win = MainWindow()
     win.show()
     return app.exec()
+
+
+if __name__ == "__main__":
+    # allow `python -m robot_pi.gui.app` and PyCharm run configs
+    main()

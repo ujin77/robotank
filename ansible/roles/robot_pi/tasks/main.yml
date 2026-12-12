@@ -43,6 +43,7 @@
     version: "{{ robot_repo_version }}"
   become: true
   become_user: "{{ robot_user }}"
+  notify: Restart wall-e bridge
 
 - name: Install robot_pi into a venv
   ansible.builtin.pip:
@@ -51,3 +52,7 @@
     virtualenv_command: python3 -m venv
   become: true
   become_user: "{{ robot_user }}"
+  notify: Restart wall-e bridge
+
+- name: Network bridge for the desktop GUI
+  ansible.builtin.include_tasks: bridge.yml

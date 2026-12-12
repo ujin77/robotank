@@ -93,3 +93,23 @@ def test_drive_key_mac_fallback(app, monkeypatch):
     # Other layouts: map by the physical key (here Greek letters on W/A)
     assert gui_app.drive_key(ev(0x03C2, 13, "ς")) == "fwd"
     assert gui_app.drive_key(ev(0x0391, 0, "α")) == "left"
+
+
+def test_network_ports_listed_and_remembered(app, tmp_path):
+    from robot_pi.gui.discovery import SERVICE_TYPE, Discovery
+
+    d = Discovery()
+    d.add(f"wall-e.{SERVICE_TYPE}", ["192.168.1.50"], 5555)
+    settings = QtCore.QSettings(str(tmp_path / "gui.ini"), QtCore.QSettings.Format.IniFormat)
+    win = MainWindow(discovery=d, settings=settings)
+    try:
+        assert win.port_combo.findData("tcp://192.168.1.50:5555") >= 0
+        win._remember_port("/dev/ttyUSB0")  # local ports are not remembered
+        assert win._last_network() == ""
+        win._remember_port("wall-e.local")
+        win.refresh_ports()
+        idx = win.port_combo.findData("wall-e.local")
+        assert idx >= 0
+        assert "останнє" in win.port_combo.itemText(idx)
+    finally:
+        win.close()

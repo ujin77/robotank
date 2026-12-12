@@ -4,6 +4,7 @@ Examples:
     robot-tank status
     robot-tank move 300 300 --hold 2
     robot-tank raw "B SCL"
+    robot-tank --port wall-e.local status    # over Wi-Fi, through robot-tank-bridge
 """
 
 from __future__ import annotations
@@ -20,7 +21,11 @@ DEFAULT_PORT = os.environ.get("ROBOT_TANK_PORT", "/dev/ttyTank")
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="robot-tank", description=__doc__.splitlines()[0])
-    p.add_argument("--port", default=DEFAULT_PORT, help=f"serial port (default {DEFAULT_PORT})")
+    p.add_argument(
+        "--port",
+        default=DEFAULT_PORT,
+        help=f"serial port or tcp://host[:port] of the bridge (default {DEFAULT_PORT})",
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("ping")

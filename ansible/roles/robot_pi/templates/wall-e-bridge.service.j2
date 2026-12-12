@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+[Unit]
+Description=wall_e TCP bridge to the motor controller (/dev/{{ robot_tank_symlink }})
+After=network.target
+
+[Service]
+User={{ robot_user }}
+ExecStart={{ robot_venv }}/bin/robot-tank-bridge --serial /dev/{{ robot_tank_symlink }} --baud {{ robot_tank_baud }} --host {{ robot_bridge_host }} --port {{ robot_bridge_port }}
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

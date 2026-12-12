@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from ..tank import DEFAULT_BAUD, Tank, TankError, TankTimeout, Transport
+from ..tank import DEFAULT_BAUD, Tank, TankError, TankTimeout, Transport, open_transport
 from .commands import parse_fields
 from .sim import SIM_PORT, SimulatedTank
 
@@ -108,9 +108,7 @@ class TankLink:
         if opener is None:
 
             def opener() -> Transport:
-                import serial
-
-                return serial.Serial(port, baud, timeout=0.05)
+                return open_transport(port, baud, timeout=0.05)
 
         self._quit.clear()
         self._jobs = queue.Queue()

@@ -29,3 +29,16 @@ robot_uart_usb_id:
 
 # Stable name for the controller's serial port: /dev/<robot_tank_symlink>
 robot_tank_symlink: ttyTank
+robot_tank_baud: 115200
+
+# Network bridge: robot-tank-bridge exposes /dev/<robot_tank_symlink> over TCP so the desktop GUI
+# can drive the tank over Wi-Fi (port picker: wall-e.local, <pi-ip>:<port>). One client at a time.
+# Anyone on the LAN who reaches the port can drive the tank: bind to a specific address or
+# firewall it if the network is not yours. false stops, disables and removes the service.
+robot_bridge_enabled: true
+robot_bridge_host: 0.0.0.0
+robot_bridge_port: 5555
+# Announce the bridge over mDNS / DNS-SD (_wall-e._tcp) so the GUI lists it by itself.
+# Needs avahi-daemon (installed when true). %h = the Pi's hostname.
+robot_bridge_mdns: true
+robot_bridge_mdns_name: "wall-e (%h)"

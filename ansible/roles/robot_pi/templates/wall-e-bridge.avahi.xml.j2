@@ -1,0 +1,10 @@
+<?xml version="1.0" standalone='no'?>
+<!-- {{ ansible_managed }} -->
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<service-group>
+  <name replace-wildcards="yes">{{ robot_bridge_mdns_name }}</name>
+  <service>
+    <type>_wall-e._tcp</type>
+    <port>{{ robot_bridge_port }}</port>
+  </service>
+</service-group>

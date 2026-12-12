@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 import time
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QFontDatabase, QKeyEvent, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -34,16 +34,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..tank import DEFAULT_BAUD
+from ..tank import DEFAULT_BAUD, is_network_port
 from .commands import (
     COMMANDS,
     SPEED_MAX,
     CheckResult,
+    PortInfo,
     arcade_mix,
     keys_to_axes,
     list_ports,
     self_test,
 )
+from .discovery import Discovery
 from .link import TankLink
 from .sim import SIM_PORT
 
@@ -231,8 +233,16 @@ class HistoryLineEdit(QLineEdit):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, link: TankLink | None = None):
+    def __init__(
+        self,
+        link: TankLink | None = None,
+        discovery: Discovery | None = None,
+        settings: QSettings | None = None,
+    ):
         super().__init__()
+        self.discovery = discovery  # bridges found over mDNS (None: no browsing)
+        self.settings = settings  # remembers the last network address (None: don't)
+        self._connecting_port = ""
         self.setWindowTitle("wall_e — керування танком")
         self.resize(1200, 760)
 
@@ -265,6 +275,11 @@ class MainWindow(QMainWindow):
         bar.addWidget(QLabel("Порт:"))
         self.port_combo = QComboBox(editable=True, minimumContentsLength=28)
         self.port_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.port_combo.lineEdit().setPlaceholderText("/dev/cu.… або wall-e.local[:5555]")
+        self.port_combo.setToolTip(
+            "Порт UART або адреса мосту на Pi (Wi-Fi): wall-e.local, 192.168.1.50:5555, "
+            "tcp://host:port"
+        )
         bar.addWidget(self.port_combo, 1)
         self.refresh_btn = QPushButton("↻", toolTip="Оновити список портів", maximumWidth=36)
         bar.addWidget(self.refresh_btn)
@@ -508,6 +523,18 @@ class MainWindow(QMainWindow):
 
     # ---- connection -------------------------------------------------------
 
+    def _last_network(self) -> str:
+        if self.settings is None:
+            return ""
+        return str(self.settings.value("last_network", "") or "")
+
+    def _network_ports(self) -> list[PortInfo]:
+        net = self.discovery.ports() if self.discovery else []
+        last = self._last_network()
+        if last and last not in [p.device for p in net]:
+            net.append(PortInfo(last, f"Wi-Fi: {last} (останнє)", False))
+        return net
+
     def refresh_ports(self) -> None:
         current = self.port_combo.currentData() or self.port_combo.currentText()
         try:
@@ -515,22 +542,25 @@ class MainWindow(QMainWindow):
         except Exception as e:  # pragma: no cover - platform specific
             self.on_log("error", f"не вдалося отримати список портів: {e}", False)
             ports = []
-        self._port_devices = [p.device for p in ports]
+        net = self._network_ports()
+        self._port_devices = [p.device for p in ports + net]
         self.port_combo.clear()
         for p in ports:
             self.port_combo.addItem(("★ " if p.known else "") + p.label, p.device)
+        for p in net:
+            self.port_combo.addItem(p.label, p.device)
         self.port_combo.addItem("Симулятор (без заліза)", SIM_PORT)
         idx = self.port_combo.findData(current) if current else -1
         if idx >= 0:
             self.port_combo.setCurrentIndex(idx)
-        elif current and current not in self._port_devices and not ports:
+        elif current and current not in self._port_devices and not ports and not net:
             self.port_combo.setEditText(current)
 
     def _auto_refresh(self) -> None:
         if self.connected or self.link.running:
             return
         try:
-            devices = [p.device for p in list_ports()]
+            devices = [p.device for p in list_ports() + self._network_ports()]
         except Exception:  # pragma: no cover
             return
         if devices != getattr(self, "_port_devices", None):
@@ -555,6 +585,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, "Оберіть порт контролера.")
             return
         self.link.polling = self.poll_check.isChecked()
+        self._connecting_port = port
         self.link.connect(port, int(self.baud_combo.currentData()))
 
     def on_state(self, state: str, detail: str) -> None:
@@ -564,6 +595,7 @@ class MainWindow(QMainWindow):
             self.conn_label.setStyleSheet(f"color: {GREY};")
         elif state == "connected":
             self._set_connected(True)
+            self._remember_port(self._connecting_port)
             self.conn_label.setText(f"Підключено, tank_fw {detail}")
             self.conn_label.setStyleSheet(f"color: {GREEN};")
         else:
@@ -572,6 +604,16 @@ class MainWindow(QMainWindow):
             self.conn_label.setText(text)
             self.conn_label.setStyleSheet(f"color: {GREY if state == 'disconnected' else RED};")
             self.refresh_ports()
+
+    def _remember_port(self, port: str) -> None:
+        if self.settings is None or not port:
+            return
+        try:
+            network = is_network_port(port)
+        except ValueError:
+            return
+        if network:
+            self.settings.setValue("last_network", port)
 
     def _set_connected(self, on: bool) -> None:
         self.connected = on
@@ -820,9 +862,14 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication(sys.argv if argv is None else argv)
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName("wall_e")
-    win = MainWindow()
+    discovery = Discovery()
+    discovery.start()
+    win = MainWindow(discovery=discovery, settings=QSettings("wall-e", "wall-e-gui"))
     win.show()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        discovery.close()
 
 
 if __name__ == "__main__":

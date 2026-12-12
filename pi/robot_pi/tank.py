@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import socket
 import threading
 import time
 from collections import deque
@@ -9,6 +11,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 DEFAULT_BAUD = 115200
+DEFAULT_TCP_PORT = 5555  # robot-tank-bridge on the Pi
 MAX_LINE = 39  # firmware limit, without the trailing newline
 
 
@@ -69,6 +72,56 @@ class Storage:
     valid: bool  # FRAM holds a valid settings record (else the firmware runs on defaults)
 
 
+_HOST_RE = re.compile(r"^(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?$")
+
+
+def normalize_port(port: str) -> str:
+    """Turn what a user types into something pyserial's serial_for_url() opens.
+
+    * /dev/..., COM3: a local serial port, unchanged
+    * tcp://host[:port], socket://host[:port]: the Pi's TCP bridge (socket:// for pyserial)
+    * host:port, wall-e.local, 192.168.1.50: shorthand for tcp://
+    * other URLs (sim://, rfc2217://, loop://): unchanged
+    """
+    port = port.strip()
+    if "://" in port:
+        scheme, rest = port.split("://", 1)
+        if scheme.lower() not in ("tcp", "socket"):
+            return port
+        rest = rest.rstrip("/")
+    elif port.startswith("/") or re.fullmatch(r"(?i)com\d+", port):
+        return port
+    elif _HOST_RE.match(port) and ("." in port or ":" in port):
+        rest = port
+    else:
+        return port
+    m = _HOST_RE.match(rest)
+    if not m:
+        raise ValueError(f"bad network address: {port!r}")
+    if m.group(1) is None:
+        rest = f"{rest}:{DEFAULT_TCP_PORT}"
+    return f"socket://{rest}"
+
+
+def is_network_port(port: str) -> bool:
+    return normalize_port(port).startswith("socket://")
+
+
+def open_transport(port: str, baud: int = DEFAULT_BAUD, timeout: float = 0.1):
+    """Open a local UART or the TCP bridge (see normalize_port) as a pyserial object."""
+    import serial  # lazy: tests and tooling don't need pyserial
+
+    url = normalize_port(port)
+    ser = serial.serial_for_url(url, baud, timeout=timeout)
+    sock = getattr(ser, "_socket", None)  # socket://: short command lines must not wait
+    if isinstance(sock, socket.socket):
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+    return ser
+
+
 def _ints(reply: str, prefix: str, count: int) -> list[int]:
     parts = reply.split()
     if not parts or parts[0] != prefix or len(parts) != count + 1:
@@ -95,10 +148,8 @@ class Tank:
 
     @classmethod
     def open(cls, port: str, baud: int = DEFAULT_BAUD, **kwargs) -> Tank:
-        """Open the UART and check the link with V (see handshake())."""
-        import serial  # lazy: tests and tooling don't need pyserial
-
-        ser = serial.Serial(port, baud, timeout=0.1)
+        """Open the UART (or the Pi's TCP bridge) and check the link with V (see handshake())."""
+        ser = open_transport(port, baud)
         ser.reset_input_buffer()
         tank = cls(ser, **kwargs)
         try:

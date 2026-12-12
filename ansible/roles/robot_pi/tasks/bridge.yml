@@ -1,0 +1,69 @@
+---
+# robot-tank-bridge: /dev/ttyTank over TCP for the desktop GUI (Wi-Fi). Toggle: robot_bridge_enabled.
+# Works with a remote inventory and with `connection: local` on the Pi itself.
+
+- name: Install avahi-daemon (mDNS name and service announcement)
+  ansible.builtin.apt:
+    name: avahi-daemon
+    state: present
+  become: true
+  when: robot_bridge_enabled and robot_bridge_mdns
+
+- name: Bridge systemd unit
+  ansible.builtin.template:
+    src: wall-e-bridge.service.j2
+    dest: /etc/systemd/system/wall-e-bridge.service
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  notify: Restart wall-e bridge
+  when: robot_bridge_enabled
+
+- name: Announce the bridge over mDNS
+  ansible.builtin.template:
+    src: wall-e-bridge.avahi.xml.j2
+    dest: /etc/avahi/services/wall-e-bridge.service
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  when: robot_bridge_enabled and robot_bridge_mdns
+
+- name: Remove the mDNS announcement
+  ansible.builtin.file:
+    path: /etc/avahi/services/wall-e-bridge.service
+    state: absent
+  become: true
+  when: not (robot_bridge_enabled and robot_bridge_mdns)
+
+- name: Enable and start the bridge
+  ansible.builtin.systemd:
+    name: wall-e-bridge
+    enabled: true
+    state: started
+    daemon_reload: true
+  become: true
+  when: robot_bridge_enabled
+
+- name: Check for an installed bridge unit
+  ansible.builtin.stat:
+    path: /etc/systemd/system/wall-e-bridge.service
+  register: robot_bridge_unit
+  when: not robot_bridge_enabled
+
+- name: Stop and disable the bridge
+  ansible.builtin.systemd:
+    name: wall-e-bridge
+    enabled: false
+    state: stopped
+  become: true
+  when: not robot_bridge_enabled and robot_bridge_unit.stat.exists
+
+- name: Remove the bridge unit
+  ansible.builtin.file:
+    path: /etc/systemd/system/wall-e-bridge.service
+    state: absent
+  become: true
+  notify: Reload systemd
+  when: not robot_bridge_enabled

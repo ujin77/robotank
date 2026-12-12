@@ -9,9 +9,10 @@ Raspberry Pi — «мозок», зв'язок з Pi по UART (USART1 Blue Pill
 |---|---|
 | `stm32f103/` | прошивка Blue Pill (PWM 20 кГц, OLED): PlatformIO/CLion або Arduino IDE, див. README там |
 | `test/stm32_oled_test/` | тест плати STM32 + OLED |
-| `pi/` | Python-пакет `robot_pi`: клієнт протоколу, CLI `robot-tank`, десктопний GUI `wall-e-gui` |
+| `pi/` | Python-пакет `robot_pi`: клієнт протоколу, CLI `robot-tank`, мережевий міст `robot-tank-bridge`, десктопний GUI `wall-e-gui` |
 | `docs/protocol.md` | протокол контролер ↔ Pi, калібрування |
-| `ansible/` | підготовка Pi: пакети, UART, udev `/dev/ttyTank`, venv з `robot_pi` |
+| `docs/network.md` | керування з Mac через Wi-Fi: міст на Pi, mDNS, безпека |
+| `ansible/` | підготовка Pi: пакети, UART, udev `/dev/ttyTank`, venv з `robot_pi`, сервіс мосту `wall-e-bridge` |
 | `.github/workflows/ci.yml` | збірка прошивки, ruff + pytest, тест GUI на macOS, syntax-check Ansible |
 
 ## Швидкий старт
@@ -39,7 +40,10 @@ pip install -e ".[gui]"
 wall-e-gui            # або: python -m robot_pi.gui
 ```
 
-* З десктопа контролер підключається через USB-UART адаптер (3.3 В) до PA9/PA10. Порт обирається зі списку
+* Через Wi-Fi (танк зібраний, Pi з'єднана з Blue Pill): на Pi працює міст `wall-e-bridge` (ставить Ansible),
+  GUI сам знаходить його через mDNS — у списку портів пункт «Wi-Fi: wall-e (…)». Або впиши адресу:
+  `wall-e.local`, `192.168.1.50:5555`, `tcp://host:port`. Останню мережеву адресу GUI запам'ятовує. Деталі — [`docs/network.md`](docs/network.md).
+* Напряму: USB-UART адаптер (3.3 В) до PA9/PA10. Порт обирається зі списку
   (на macOS лише `/dev/cu.*`; поширені адаптери CH340/CP210x/FT232/PL2303 позначені ★), можна вписати шлях вручну. Пункт «Симулятор» — спробувати без заліза.
 * Керування: джойстик мишею, клавіші W/A/S/D або стрілки (з будь-якою розкладкою), вкладка «Гусениці»
   з окремими повзунками; «Макс. швидкість» обмежує все. `Esc` — `S`, пробіл — `X`.
@@ -59,6 +63,8 @@ ansible-playbook site.yml
 ```
 
 Після цього контролер доступний як `/dev/ttyTank`, а CLI — у `~/.venvs/robotank/bin/robot-tank`.
+Роль також ставить і запускає міст `wall-e-bridge` (TCP 5555) з mDNS-оголошенням для GUI;
+вимкнути — `robot_bridge_enabled: false`. Плейбук можна запускати й на самій Pi (`connection: local`).
 
 Зв'язок з контролером — змінна `robot_uart`:
 

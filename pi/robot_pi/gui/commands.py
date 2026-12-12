@@ -142,6 +142,34 @@ def arcade_mix(x: float, y: float, max_speed: int) -> tuple[int, int]:
     return round(left / scale * m), round(right / scale * m)
 
 
+JOY_DEADZONE = 0.08  # fraction of the pad radius, per axis
+
+
+def _deadzone(v: float, dz: float) -> float:
+    """Zero inside +-dz, then rescale so the remaining travel still reaches +-1."""
+    a = abs(v)
+    if a <= dz:
+        return 0.0
+    return (min(a, 1.0) - dz) / (1.0 - dz) * (1.0 if v > 0 else -1.0)
+
+
+def joystick_axes(x: float, y: float, deadzone: float = JOY_DEADZONE) -> tuple[float, float]:
+    """Round pad position (|(x, y)| <= 1) -> (x, y) for arcade_mix.
+
+    The pad is a circle, so pushing "fully forward" with the knob a few pixels off the
+    vertical axis gave y < 1 and a small x, and arcade_mix turned that into e.g. M 1000 870.
+    Two fixes:
+    * circle -> square: a knob on the rim gives full deflection on its dominant axis;
+    * per-axis dead zone: a small sideways wobble is ignored, so straight is straight.
+    """
+    n = (x * x + y * y) ** 0.5
+    m = max(abs(x), abs(y))
+    if m == 0:
+        return 0.0, 0.0
+    s = min(n, 1.0) / m
+    return _deadzone(x * s, deadzone), _deadzone(y * s, deadzone)
+
+
 def keys_to_axes(forward: bool, back: bool, left: bool, right: bool) -> tuple[float, float]:
     """Pressed keys -> (x, y) for arcade_mix. Turning in place is a bit slower."""
     y = float(forward) - float(back)

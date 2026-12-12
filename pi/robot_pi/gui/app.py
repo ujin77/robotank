@@ -41,6 +41,7 @@ from .commands import (
     CheckResult,
     PortInfo,
     arcade_mix,
+    joystick_axes,
     keys_to_axes,
     list_ports,
     self_test,
@@ -658,12 +659,13 @@ class MainWindow(QMainWindow):
             x, y = self._joy
             if not self.pad.dragging:
                 self.pad.show_position(x, y)
+            x, y = joystick_axes(x, y)
         self._apply_drive(*arcade_mix(x, y, self.speed_slider.value()))
 
     def _joy_moved(self, x: float, y: float) -> None:
         self._joy = (x, y)
         if not self._keys:
-            self._apply_drive(*arcade_mix(x, y, self.speed_slider.value()))
+            self._apply_drive(*arcade_mix(*joystick_axes(x, y), self.speed_slider.value()))
 
     def _tracks_changed(self, _v: int = 0) -> None:
         if self.drive_tabs.currentIndex() != 1:

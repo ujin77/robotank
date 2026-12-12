@@ -3,6 +3,7 @@ import pytest
 from robot_pi.gui.commands import (
     COMMANDS,
     arcade_mix,
+    joystick_axes,
     keys_to_axes,
     parse_fields,
     self_test,
@@ -97,3 +98,29 @@ def test_simulator_fram_persists_settings():
     sim.fram_present = False
     with pytest.raises(TankError):
         tank.save_settings()
+
+
+@pytest.mark.parametrize(
+    "x, y",
+    [
+        (0.0, 1.0),
+        (0.05, 0.9987),  # knob on the rim, a few pixels right of the axis
+        (-0.07, 0.9975),
+        (0.0034, 0.99999),  # odd widget width: centre is half a pixel off
+    ],
+)
+def test_joystick_full_forward_gives_max_speed(x, y):
+    assert arcade_mix(*joystick_axes(x, y), 1000) == (1000, 1000)
+
+
+def test_joystick_axes_shape():
+    assert joystick_axes(0.0, 0.0) == (0.0, 0.0)
+    assert joystick_axes(0.03, -0.05) == (0.0, 0.0)  # dead zone at the centre
+    assert joystick_axes(0.0, -1.0) == (0.0, -1.0)
+    assert joystick_axes(1.0, 0.0) == (1.0, 0.0)
+    # rim diagonal -> square corner -> one track full, the other stopped
+    d = 0.5**0.5
+    assert arcade_mix(*joystick_axes(d, d), 1000) == (1000, 0)
+    # halfway up stays roughly halfway
+    _, y = joystick_axes(0.0, 0.5)
+    assert 0.4 < y < 0.5
